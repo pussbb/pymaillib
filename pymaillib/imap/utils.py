@@ -10,7 +10,7 @@
 """
 
 import operator
-import collections
+import collections.abc
 from datetime import datetime
 from email import policy
 from email.header import decode_header as _email_decode_header
@@ -55,7 +55,7 @@ def is_iterable(item):
     :param item:
     :return: boolean
     """
-    return isinstance(item, collections.Iterable) and not \
+    return isinstance(item, collections.abc.Iterable) and not \
         isinstance(item, (bytes, str))
 
 
@@ -111,6 +111,8 @@ def decode_parameter_value(value: AnyStr):
 
     if isinstance(value, (bytes, bytearray)):
         value = value.decode()
+    elif not isinstance(value, str):
+        value = str(value)
 
     res = []
     for part, enc in _email_decode_header(value):

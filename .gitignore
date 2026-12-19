@@ -52,3 +52,4 @@ dovecot_utils.c
 /examples/*/flask_app
 /examples/*/pymaillib
 /examples/*/*.ini
+.venv/

@@ -8,8 +8,8 @@ from setuptools import setup, find_packages
 from setuptools.extension import Extension
 import sys
 
-if sys.version_info < (3, 5):
-    print("I'm only for 3, please upgrade")
+if sys.version_info < (3, 8):
+    print("Python 3.8+ is required")
     sys.exit(1)
 
 ext = [
@@ -39,11 +39,11 @@ setup(
     author='pussbb',
     author_email='pussbb@gmail.com',
     description='helper wrapper for imaplib',
-    platforms=['linux-x86_64'],
+    platforms=['any'],
     classifiers=[
         'Operating System :: OS Independent',
-        'Programming Language :: Python :: 3.5',
-        'Programming Language :: Python :: 3.6',
+        'Programming Language :: Python :: 3',
+        'Programming Language :: Python :: 3.15',
     ],
     test_suite="tests",
     install_requires=['python-dateutil'],

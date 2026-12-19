@@ -8,7 +8,7 @@
     :license: WTFPL, see LICENSE for more details.
 """
 import quopri
-import uu
+import binascii
 from email import policy
 from email._encoded_words import decode_b
 from email.errors import InvalidBase64CharactersDefect
@@ -20,6 +20,21 @@ from typing import Any, List, AnyStr, Generator
 
 from ..exceptions import ImapRuntimeError
 from . import ImapEntity
+
+
+def _uudecode(data: bytes) -> bytes:
+    """uu module was removed in python 3.13, decode with binascii."""
+    out = []
+    started = False
+    for line in data.splitlines():
+        if not started:
+            if line.startswith(b'begin '):
+                started = True
+            continue
+        if line.strip() == b'end':
+            return b''.join(out)
+        out.append(binascii.a2b_uu(line))
+    raise binascii.Error('Truncated input file')
 
 
 def decode_part(part_info, data):
@@ -43,12 +58,9 @@ def decode_part(part_info, data):
                                  for line in data.splitlines()])
         return value
     elif part_info.encoding in ('x-uuencode', 'uuencode', 'uue', 'x-uue'):
-        in_file = BytesIO(data)
-        out_file = BytesIO()
         try:
-            uu.decode(in_file, out_file, quiet=True)
-            return out_file.getvalue()
-        except uu.Error:
+            return _uudecode(data)
+        except binascii.Error:
             # Some decoding problem
             return data
 

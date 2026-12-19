@@ -9,8 +9,9 @@
 """
 import imaplib
 import socket
+import ssl
 
-import collections
+import collections.abc
 
 from datetime import datetime
 
@@ -45,8 +46,10 @@ class IMAP4(imaplib.IMAP4):
         self._timeout = timeout
         super().__init__(host, port)
 
-    def _create_socket(self):
-        return socket.create_connection((self.host, self.port), self._timeout)
+    def _create_socket(self, timeout=None):
+        if timeout is None:
+            timeout = self._timeout
+        return socket.create_connection((self.host, self.port), timeout)
 
     def _check_bye(self):
         try:
@@ -63,7 +66,7 @@ class IMAP4(imaplib.IMAP4):
     if __debug__:
         def __getattribute__(self, item):
             item = super().__getattribute__(item)
-            if imaplib.Debug > 5 and isinstance(item, collections.Callable):
+            if imaplib.Debug > 5 and isinstance(item, collections.abc.Callable):
                     return _profile(item)
             return item
 
@@ -73,10 +76,16 @@ class IMAP4SSL(imaplib.IMAP4_SSL):
     def __init__(self, host: Any, port: int, keyfile=None, certfile=None,
                  ssl_context=None, timeout: int=60):
         self._timeout = timeout
-        super().__init__(host, port, keyfile, certfile, ssl_context)
+        if ssl_context is None and (keyfile or certfile):
+            # keyfile/certfile were removed from imaplib in python 3.12
+            ssl_context = ssl.create_default_context()
+            ssl_context.load_cert_chain(certfile, keyfile)
+        super().__init__(host, port, ssl_context=ssl_context, timeout=timeout)
 
-    def _create_socket(self):
-        sock = IMAP4._create_socket(self)
+    def _create_socket(self, timeout=None):
+        if timeout is None:
+            timeout = self._timeout
+        sock = IMAP4._create_socket(self, timeout)
         try:
             return self.ssl_context.wrap_socket(sock,
                                                 server_hostname=self.host)
