@@ -17,6 +17,7 @@ from datetime import datetime
 
 from typing import Any
 
+from .tls import build_ssl_context
 from .exceptions.base import ImapClientError, ImapClientAbort, \
     ImapClientReadOnlyError, ImapByeByeException, ImapRuntimeError
 
@@ -76,10 +77,11 @@ class IMAP4SSL(imaplib.IMAP4_SSL):
     def __init__(self, host: Any, port: int, keyfile=None, certfile=None,
                  ssl_context=None, timeout: int=60):
         self._timeout = timeout
-        if ssl_context is None and (keyfile or certfile):
-            # keyfile/certfile were removed from imaplib in python 3.12
-            ssl_context = ssl.create_default_context()
-            ssl_context.load_cert_chain(certfile, keyfile)
+        if ssl_context is None:
+            # keyfile/certfile were removed from imaplib in python 3.12 and
+            # imaplib's own default context does not verify the server
+            ssl_context = build_ssl_context({'keyfile': keyfile,
+                                             'certfile': certfile})
         super().__init__(host, port, ssl_context=ssl_context, timeout=timeout)
 
     def _create_socket(self, timeout=None):

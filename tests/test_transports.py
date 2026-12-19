@@ -16,7 +16,8 @@ import time
 import unittest
 
 from pymaillib.imap.client import ImapClient
-from pymaillib.imap.exceptions.base import ImapClientError
+from pymaillib.imap.exceptions.base import ImapClientError, ImapRuntimeError
+from pymaillib.imap.tls import build_ssl_context
 from pymaillib.imap.imap4 import IMAP4, IMAP4SSL
 from pymaillib.user import UserCredentials
 from tests.base import MockServerTestCase
@@ -86,17 +87,62 @@ class TlsTransportTest(unittest.TestCase):
                      'secure': True, 'keyfile': None, 'certfile': None,
                      'timeout': 5}, **extra)
 
-    def test_client_over_tls(self):
-        # NOTE: ImapClient does not pass a verifying ssl context to imaplib,
-        # so a self signed certificate is accepted (imaplib default is
-        # ssl._create_stdlib_context which does not verify certificates)
-        client = ImapClient(self.settings(),
+    def client(self, **extra):
+        client = ImapClient(self.settings(**extra),
                             UserCredentials('user', 'secret'))
         self.addCleanup(client.close)
+        return client
+
+    def test_unknown_certificate_is_rejected_by_default(self):
+        with self.assertRaises(ImapRuntimeError) as exp:
+            self.client()
+        self.assertIn('CERTIFICATE_VERIFY_FAILED', str(exp.exception))
+
+    def test_trusted_certificate(self):
+        client = self.client(cafile=self.cert)
         with client:
             self.assertEqual([f.name for f in client.folders()], ['INBOX'])
 
-    def test_ssl_client_with_trusted_certificate(self):
+    def test_host_name_is_verified(self):
+        # certificate is issued for 127.0.0.1 only
+        with self.assertRaises(ImapRuntimeError) as exp:
+            self.client(cafile=self.cert, host='localhost')
+        self.assertIn('mismatch', str(exp.exception).lower())
+
+    def test_verification_can_be_switched_off(self):
+        for value in (False, 'no', 'false', '0'):
+            with self.subTest(value=value):
+                client = self.client(verify=value)
+                with client:
+                    self.assertTrue(list(client.folders()))
+
+    def test_verify_string_true_still_verifies(self):
+        for value in (True, 'yes', 'true', '1'):
+            with self.subTest(value=value):
+                with self.assertRaises(ImapRuntimeError):
+                    self.client(verify=value)
+
+    def test_client_certificate(self):
+        client = self.client(cafile=self.cert, certfile=self.cert,
+                             keyfile=self.key)
+        with client:
+            self.assertTrue(list(client.folders()))
+
+    def test_ready_made_context(self):
+        context = ssl.create_default_context(cafile=self.cert)
+        client = self.client(ssl_context=context)
+        with client:
+            self.assertTrue(list(client.folders()))
+
+    def test_missing_cafile(self):
+        with self.assertRaises(OSError):
+            self.client(cafile=os.path.join(self.directory, 'nope.pem'))
+
+    def test_ssl_class_verifies_by_default(self):
+        with self.assertRaises(ImapRuntimeError):
+            IMAP4SSL(self.server.host, self.server.port, timeout=5)
+
+    def test_ssl_class_with_trusted_certificate(self):
         context = ssl.create_default_context(cafile=self.cert)
         imap = IMAP4SSL(self.server.host, self.server.port,
                         ssl_context=context, timeout=5)
@@ -104,17 +150,48 @@ class TlsTransportTest(unittest.TestCase):
         self.assertEqual(imap.login('user', 'secret')[0], 'OK')
         self.assertEqual(imap.list()[0], 'OK')
 
-    def test_ssl_client_accepts_certfile_and_keyfile(self):
-        # keyfile/certfile were removed from imaplib in 3.12 but are still
-        # accepted by pymaillib: certificate is used as client certificate
-        # and the connection to the server must work with default context
-        # being replaced by a trusted one
-        context = ssl.create_default_context(cafile=self.cert)
-        context.load_cert_chain(self.cert, self.key)
-        imap = IMAP4SSL(self.server.host, self.server.port,
-                        ssl_context=context, timeout=5)
-        self.addCleanup(imap.shutdown)
-        self.assertTrue(imap.capabilities)
+    def test_async_client_verifies_by_default(self):
+        import asyncio
+        from pymaillib.imap.aio import AsyncImapClient
+
+        async def run(ssl_option):
+            client = await AsyncImapClient.connect(
+                self.server.host, self.server.port, ssl=ssl_option, timeout=5)
+            await client.close()
+
+        with self.assertRaises(ssl.SSLCertVerificationError):
+            asyncio.run(run(True))
+        asyncio.run(run(ssl.create_default_context(cafile=self.cert)))
+
+
+class BuildSslContextTest(unittest.TestCase):
+
+    def test_defaults_verify(self):
+        context = build_ssl_context({})
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+
+    def test_verify_off(self):
+        context = build_ssl_context({'verify': False})
+        self.assertEqual(context.verify_mode, ssl.CERT_NONE)
+        self.assertFalse(context.check_hostname)
+
+    def test_context_option_wins(self):
+        context = ssl.create_default_context()
+        self.assertIs(build_ssl_context({'ssl_context': context,
+                                         'verify': False}), context)
+
+    def test_config_file_option(self):
+        import tempfile
+        from pymaillib.settings import Config
+        with tempfile.NamedTemporaryFile('w', suffix='.ini') as ini:
+            ini.write('[imap]\nhost=x\nsecure=yes\nverify=no\n'
+                      'cafile=/some/ca.pem\n')
+            ini.flush()
+            config = Config().from_config_file(ini.name)
+        self.assertIs(config['imap']['verify'], False)
+        self.assertEqual(config['imap']['cafile'], '/some/ca.pem')
+        self.assertIs(Config()['imap']['verify'], True)
 
 
 class ConnectionProblemsTest(MockServerTestCase):

@@ -15,7 +15,10 @@ IMAP_DEFAULTS = {
     'port': imaplib.IMAP4_PORT,
     'secure': False,
     'keyfile': None,
-    'certfile': None
+    'certfile': None,
+    'cafile': None,
+    'capath': None,
+    'verify': True,
 }
 
 IMAP4_COMMANDS = {'CAPABILITY', 'LOGOUT', 'LOGIN', 'DELETE', 'RENAME', 'CREATE',

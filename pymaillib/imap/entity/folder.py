@@ -35,6 +35,11 @@ class ImapFolder(ImapEntity):
     """
 
     def __init__(self, name: str, path: str, attributes: dict):
+        # b'INBOX' is accepted for backward compatibility
+        if isinstance(name, (bytes, bytearray)):
+            name = bytes(name).decode('utf-8', 'replace')
+        if isinstance(path, (bytes, bytearray)):
+            path = bytes(path).decode('utf-8', 'replace')
         assert name, ImapRuntimeError('Folder name can not be emtpy')
         assert path, ImapRuntimeError('Folder path can not be emtpy')
         self.__name = name

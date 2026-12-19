@@ -37,6 +37,8 @@ from .constants import FOLDER_UNTAGGED_KEYS, IMAP4REV1_CAPABILITY_KEYS, \
     IMAP4_COMMANDS
 from .entity.email_message import EmailMessage, ImapFetchedItem
 from .entity.folder import ImapFolder
+from .entity.lazy import load_async
+from .entity.message import ImapMessage
 from .exceptions import ImapRuntimeError
 from .parsers import tokenize_atom_response
 from .query.builders.fetch import FetchQueryBuilder
@@ -109,6 +111,7 @@ class AsyncImapClient(object):
         self.capabilities = set()
         self.greeting: Optional[ImapResponse] = None
         self.selected = None
+        self.selected_folder: Optional[str] = None
 
     # -- connection -----------------------------------------------------
     @classmethod
@@ -261,6 +264,8 @@ class AsyncImapClient(object):
         responses = await self.execute(
             (b'EXAMINE ' if readonly else b'SELECT ') + name)
         self.selected = name
+        self.selected_folder = folder.name if isinstance(folder, ImapFolder) \
+            else folder
         result = {}
         for response in responses:
             line = response.line
@@ -283,6 +288,7 @@ class AsyncImapClient(object):
     async def close_folder(self):
         await self.execute('CLOSE')
         self.selected = None
+        self.selected_folder = None
 
     async def create_folder(self, name: str):
         await self.execute(b'CREATE ' + _pattern(name))
@@ -307,6 +313,29 @@ class AsyncImapClient(object):
             line = match.group(1) + b' ' + match.group(2)
             yield ImapFetchedItem(tokenize_atom_response(line,
                                                          response.literals))
+
+    async def messages(self, folder: ImapFolder, uids='1:*',
+                       sequence=None) -> List[ImapMessage]:
+        """Messages of a folder with the cheap data only (UID, flags,
+        envelope, size, internal date), see :meth:`load` for the rest"""
+        if self.selected_folder != folder.name:
+            await self.select(folder)
+        query = FetchQueryBuilder(sequence, None if sequence else uids)
+        query.fetch_flags().fetch_envelope().fetch_rfc822_size()
+        query.fetch_internal_date()
+        return [ImapMessage.from_fetched(folder, item)
+                async for item in self.fetch(query)]
+
+    async def load(self, *args):
+        """Loads lazy attributes of messages and attachments::
+
+            text = await client.load(msg.text)
+            text, html = await client.load(msg.text, msg.html)
+            await client.load(msg, 'headers', 'attachments')
+
+        :return: the value, or list of values if there are several arguments
+        """
+        return await load_async(self, args)
 
     async def store(self, query: StoreQueryBuilder) -> List[dict]:
         args = query.build()

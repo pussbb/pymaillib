@@ -12,7 +12,7 @@ from datetime import datetime
 from threading import Lock, current_thread
 from traceback import print_exception
 
-from typing import Iterable, Any
+from typing import Iterable, Any, List, Optional
 
 from .utils import is_iterable
 from .query.builders.search import SearchQueryBuilder
@@ -35,10 +35,13 @@ from .constants import IMAP4REV1_CAPABILITY_KEYS, IMAP4_COMMANDS
 from .entity.folder import ImapFolder
 from .entity.server import Namespaces, ImapNamespace
 from .entity.email_message import EmailMessage
+from .entity.lazy import load_sync
+from .entity.message import ImapMessage
 
 from .exceptions.base import ImapClientError, ImapObjectNotFound, \
     ImapIllegalStateException, \
     ImapUnsupportedCommand, ImapInvalidArgument
+from .tls import build_ssl_context
 from .imap4 import IMAP4SSL, IMAP4, IMAP4Stream
 from ..user import UserCredentials
 
@@ -67,6 +70,7 @@ class ImapClient(object):
         self.__server_info = None
         self.__imap_obj = None
         self.__auth_data = auth_data
+        self._selected = None
         self._init_connection()
 
     def _init_connection(self):
@@ -298,8 +302,9 @@ class ImapClient(object):
         if not self.port:
             self.__settings['port'] = str(imaplib.IMAP4_SSL_PORT)
 
-        return IMAP4SSL(host=self.host, port=self.port, keyfile=self.keyfile,
-                        certfile=self.certfile, timeout=self.timeout)
+        return IMAP4SSL(host=self.host, port=self.port,
+                        ssl_context=build_ssl_context(self.__settings),
+                        timeout=self.timeout)
 
     def folders(self, directory: str='""', pattern: str ='*',
                 namespace: ImapNamespace=None) -> Iterable[ImapFolder]:
@@ -313,6 +318,12 @@ class ImapClient(object):
             ImapFolderListCommand(directory, pattern)
         )
 
+    @property
+    def selected_folder(self) -> Optional[str]:
+        """Name of the folder selected by :meth:`select_folder` (None if
+        unknown or if nothing is selected)"""
+        return self._selected
+
     def folder_stats(self, folder: ImapFolder) -> dict:
         """Get additional information for an folder which is not available
         in IMAP LIST command. Executes EXAMINE command at IMAP server.
@@ -320,12 +331,15 @@ class ImapClient(object):
         :param folder: ImapFolder
         :return: dict
         """
+        # EXAMINE replaces the selected folder
+        self._selected = None
         return self._simple_command(ImapFolderDetailsCommand(folder))
 
     def un_select_folder(self):
         """Executes UNSELECT folder
 
         """
+        self._selected = None
         self._simple_command(ImapUnSelectFolderCommand())
 
     def release_current_folder(self):
@@ -427,7 +441,10 @@ class ImapClient(object):
 
         :param folder:
         """
-        return self._simple_command(ImapSelectFolderCommand(folder))
+        self._selected = None
+        result = self._simple_command(ImapSelectFolderCommand(folder))
+        self._selected = folder.name
+        return result
 
     def fetch(self, query: FetchQueryBuilder):
         """Retries messages from a folder
@@ -459,6 +476,39 @@ class ImapClient(object):
         """
         return self._simple_command(ImapSearchCommand(query))
 
+    def messages(self, folder: ImapFolder, uids: Any = '1:*',
+                 sequence: Any = None) -> List[ImapMessage]:
+        """Lists messages of a folder with the cheap data only: UID, flags,
+        envelope, size and internal date. Everything else is loaded on demand
+        with :meth:`load`.
+
+        :param folder: ImapFolder
+        :param uids: UID set, default all messages
+        :param sequence: sequence numbers set (instead of ``uids``)
+        :return: list of ImapMessage
+        """
+        if self.selected_folder != folder.name:
+            self.select_folder(folder)
+        query = FetchQueryBuilder(sequence, None if sequence else uids)
+        query.fetch_flags().fetch_envelope().fetch_rfc822_size()
+        query.fetch_internal_date()
+        return [ImapMessage.from_fetched(folder, item)
+                for item in self.fetch(query)]
+
+    def load(self, *args) -> Any:
+        """Loads lazy attributes of messages and attachments::
+
+            text = client.load(msg.text)
+            text, html = client.load(msg.text, msg.html)
+            client.load(msg, 'headers', 'attachments')
+
+        Several attributes are fetched together, folders are selected when
+        needed. Must be called inside of ``with client:``.
+
+        :return: the value, or list of values if there are several arguments
+        """
+        return load_sync(self, args)
+
     def scalix_id(self) -> dict:
         """Gets additional information about current user. Will work only for
          Scalix IMAP server.
@@ -482,6 +532,8 @@ class ImapClient(object):
         :param kwargs: function named arguments
         :return:
         """
+        # imaplib functions can change the state (close, select ...)
+        self._selected = None
         return self._simple_command(ImapLibWrapper(func, *args, **kwargs))
 
     def append_message(self, message: EmailMessage, folder: ImapFolder,

@@ -17,6 +17,7 @@ from .imap.constants import IMAP_DEFAULTS
 
 CONFIG_PROP_FUNC_MAP = {
     'secure': 'getboolean',
+    'verify': 'getboolean',
     'port': 'getint'
 }
 
