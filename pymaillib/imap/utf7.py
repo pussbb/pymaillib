@@ -9,13 +9,10 @@
     :license: WTFPL, see LICENSE for more details.
 """
 
-import warnings
-
 try:
     from . import dovecot_utils as imap_utf7_codec
 except ImportError as _:
-    warnings.warn('Failed to load dovecot utils. Load pure python '
-                  'implementation', RuntimeWarning)
+    # the C codec is optional
     from . import _utf7 as imap_utf7_codec
 
 

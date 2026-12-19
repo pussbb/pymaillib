@@ -25,12 +25,13 @@
 
     Run it as a script to get a server over stdio::
 
-        python -m tests.mock_imap --stdio
+        python -m pymaillib.testing --stdio
 
     :copyright: (c) 2017 WTFPL.
     :license: WTFPL, see LICENSE for more details.
 """
 import email
+import base64
 import re
 import socketserver
 import ssl
@@ -42,13 +43,17 @@ from email import policy
 from email.utils import getaddresses, parsedate_to_datetime
 from typing import Dict, List, Optional
 
+AUTH_MECHANISMS = ('PLAIN', 'XOAUTH2', 'OAUTHBEARER')
+
 CAPABILITIES = ('IMAP4rev1', 'UNSELECT', 'NAMESPACE', 'ID', 'UIDPLUS',
-                'CHILDREN', 'LITERAL+', 'IDLE')
+                'CHILDREN', 'LITERAL+', 'IDLE', 'MOVE', 'SPECIAL-USE', 'SORT',
+                'THREAD=REFERENCES', 'THREAD=ORDEREDSUBJECT', 'CONDSTORE')
 SYSTEM_FLAGS = ('\\Answered', '\\Flagged', '\\Deleted', '\\Seen', '\\Draft')
 DELIMITER = '/'
 CRLF = b'\r\n'
 # commands which exist only if the server advertises them
-OPTIONAL_COMMANDS = ('UNSELECT', 'IDLE', 'NAMESPACE', 'ID')
+OPTIONAL_COMMANDS = ('UNSELECT', 'IDLE', 'NAMESPACE', 'ID', 'MOVE', 'SORT',
+                     'THREAD')
 
 
 class ImapProtocolError(Exception):
@@ -116,6 +121,7 @@ class Message(object):
         self.raw = raw
         self.flags = {canonical_flag(f) for f in flags}
         self.date = date if date is not None else time.time()
+        self.modseq = 0
         self._parsed = None
 
     @property
@@ -152,12 +158,20 @@ class Mailbox(object):
         self.uidnext = 1
         self.subscribed = True
         self.selectable = True
+        self.special_use: Optional[str] = None     # \\Sent, \\Trash ...
+        self.highestmodseq = 1
 
     def add(self, raw: bytes, flags=(), date=None) -> Message:
         msg = Message(self.uidnext, raw, flags, date)
         self.uidnext += 1
         self.messages.append(msg)
+        self.touch(msg)
         return msg
+
+    def touch(self, msg: Message):
+        """Message was changed: CONDSTORE mod-sequence"""
+        self.highestmodseq += 1
+        msg.modseq = self.highestmodseq
 
     @property
     def unseen(self):
@@ -456,19 +470,19 @@ def body_section(msg: Message, section: str) -> Optional[bytes]:
     if path.isdigit():
         # 1.2.HEADER, 1.MIME, 1.2 ...
         parts = section.split('.')
-        keyword = []
+        keyword: list = []
         while parts and not parts[-1].isdigit():
             keyword.insert(0, parts.pop())
         part = find_part(msg, '.'.join(parts)) if parts else None
         if part is None:
             return None
-        keyword = '.'.join(keyword).upper()
-        if keyword == 'MIME':
+        name = '.'.join(keyword).upper()
+        if name == 'MIME':
             return part_headers(part)
-        if keyword == 'HEADER' and part.get_content_type() == 'message/rfc822':
+        if name == 'HEADER' and part.get_content_type() == 'message/rfc822':
             return part.get_payload()[0].as_bytes().split(b'\n\n', 1)[0] + \
                    CRLF + CRLF
-        if keyword == 'TEXT' and part.get_content_type() == 'message/rfc822':
+        if name == 'TEXT' and part.get_content_type() == 'message/rfc822':
             return part.get_payload()[0].as_bytes().split(b'\n\n', 1)[-1]
         if part.get_content_type() == 'message/rfc822':
             return part.get_payload()[0].as_bytes()
@@ -494,6 +508,93 @@ def _match_all(msg, seq, total, tokens: list) -> bool:
         if not _match_one(msg, seq, total, tokens):
             return False
     return True
+
+
+def base_subject(value) -> str:
+    """Subject without Re: Fwd: prefixes"""
+    value = str(value or '').strip().lower()
+    while True:
+        new = re.sub(r'^(re|fwd?)\s*:\s*', '', value)
+        if new == value:
+            return value
+        value = new
+
+
+def _first_address(msg: Message, header: str) -> str:
+    addresses = getaddresses([str(msg.parsed.get(header, ''))])
+    return addresses[0][1].lower() if addresses else ''
+
+
+def _sort_value(msg: Message, key: str):
+    if key == 'ARRIVAL':
+        return (msg.date, msg.uid)
+    if key == 'DATE':
+        try:
+            return parsedate_to_datetime(msg.parsed['Date']).timestamp()
+        except (TypeError, ValueError):
+            return 0
+    if key == 'SIZE':
+        return len(msg.raw)
+    if key == 'SUBJECT':
+        return base_subject(msg.parsed.get('Subject'))
+    if key in ('FROM', 'TO', 'CC'):
+        return _first_address(msg, key.title())
+    raise ImapProtocolError('Unknown sort key {}'.format(key), 'BAD')
+
+
+def sort_messages(found, keys):
+    """found: [(seq, msg)], keys: ['REVERSE', 'DATE', ...]"""
+    # stable sort: apply the least important key first
+    parsed = []
+    reverse = False
+    for key in keys:
+        if key == 'REVERSE':
+            reverse = True
+            continue
+        parsed.append((key, reverse))
+        reverse = False
+    result = list(found)
+    for key, descending in reversed(parsed):
+        result.sort(key=lambda item: _sort_value(item[1], key),
+                    reverse=descending)
+    return result
+
+
+def thread_messages(found, algorithm: str, is_uid: bool) -> str:
+    ident = (lambda seq, msg: msg.uid) if is_uid else (lambda seq, msg: seq)
+    if algorithm == 'ORDEREDSUBJECT':
+        groups: dict = {}
+        for item in sorted(found, key=lambda i: _sort_value(i[1], 'DATE')):
+            groups.setdefault(base_subject(item[1].parsed.get('Subject')),
+                              []).append(ident(*item))
+        ordered = sorted(groups.values(), key=lambda g: g[0])
+        return ''.join('(%s)' % ' '.join(map(str, g)) for g in ordered)
+
+    by_id = {}
+    for seq, msg in found:
+        by_id[str(msg.parsed.get('Message-ID', '')).strip()] = (seq, msg)
+    children: dict = {}
+    roots = []
+    for seq, msg in found:
+        refs = str(msg.parsed.get('References', '') or
+                   msg.parsed.get('In-Reply-To', '')).split()
+        parent = next((by_id[r] for r in reversed(refs) if r in by_id), None)
+        if parent is None or parent[1] is msg:
+            roots.append((seq, msg))
+        else:
+            children.setdefault(parent[1].uid, []).append((seq, msg))
+
+    def render(item):
+        parts = [str(ident(*item))]
+        kids = children.get(item[1].uid, [])
+        while len(kids) == 1:
+            item = kids[0]
+            parts.append(str(ident(*item)))
+            kids = children.get(item[1].uid, [])
+        parts.extend('(%s)' % render(kid) for kid in kids)
+        return ' '.join(parts)
+
+    return ''.join('(%s)' % render(root) for root in roots)
 
 
 def total_uid(msg: Message) -> int:
@@ -552,18 +653,18 @@ def _match_one(msg, seq, total, tokens: list) -> bool:
         return len(msg.raw) > limit if key == 'LARGER' \
             else len(msg.raw) < limit
     if key in ('SINCE', 'BEFORE', 'ON'):
-        limit = _parse_date(str(tokens.pop(0))).date()
+        day = _parse_date(str(tokens.pop(0))).date()
         date = datetime.fromtimestamp(msg.date, timezone.utc).date()
-        return {'SINCE': date >= limit, 'BEFORE': date < limit,
-                'ON': date == limit}[key]
+        return {'SINCE': date >= day, 'BEFORE': date < day,
+                'ON': date == day}[key]
     if key in ('SENTSINCE', 'SENTBEFORE', 'SENTON'):
-        limit = _parse_date(str(tokens.pop(0))).date()
+        day = _parse_date(str(tokens.pop(0))).date()
         try:
             date = parsedate_to_datetime(msg.parsed['Date']).date()
         except (TypeError, ValueError):
             return False
-        return {'SENTSINCE': date >= limit, 'SENTBEFORE': date < limit,
-                'SENTON': date == limit}[key]
+        return {'SENTSINCE': date >= day, 'SENTBEFORE': date < day,
+                'SENTON': date == day}[key]
     if re.match(r'^[\d:,*]+$', str(token)):
         return in_sequence(str(token), seq, total)
     raise ImapProtocolError('Unknown search key {}'.format(token), 'BAD')
@@ -577,9 +678,20 @@ class Session(object):
     """One connected client"""
 
     def __init__(self, rfile, wfile, store: Store, hooks=None,
-                 greeting=True, capabilities=CAPABILITIES):
+                 greeting=True, capabilities=CAPABILITIES, sock=None,
+                 starttls_context: Optional[ssl.SSLContext] = None,
+                 tls: bool = False, login_requires_tls: bool = False,
+                 auth_mechanisms=AUTH_MECHANISMS, tokens=None):
         self.rfile = rfile
         self.wfile = wfile
+        self.sock = sock
+        self.starttls_context = starttls_context
+        #: the connection is encrypted
+        self.tls = tls
+        self.login_requires_tls = login_requires_tls
+        self.auth_mechanisms = tuple(auth_mechanisms)
+        self.tokens = tokens if tokens is not None else {}
+        self._upgrade = False
         self.store = store
         self.hooks = hooks if hooks is not None else {}
         self.state = 'NONAUTH'
@@ -594,6 +706,15 @@ class Session(object):
         self.idle_event = threading.Event()
 
     # -- io ---------------------------------------------------------------
+    def shutdown(self):
+        """Sends close_notify when the connection is encrypted (clients wait
+        for it)"""
+        try:
+            if isinstance(self.sock, ssl.SSLSocket):
+                self.sock.unwrap()
+        except (OSError, ssl.SSLError, ValueError):
+            pass
+
     def send(self, data: bytes):
         with self.write_lock:
             self.wfile.write(data)
@@ -603,6 +724,19 @@ class Session(object):
         if isinstance(text, str):
             text = text.encode('utf-8')
         self.send(b'* ' + text + CRLF)
+
+    def advertised(self) -> tuple:
+        """Capabilities for the current state of the connection"""
+        caps = list(self.capabilities)
+        encrypted_needed = self.login_requires_tls and not self.tls
+        if self.starttls_context is not None and not self.tls:
+            caps.append('STARTTLS')
+        if encrypted_needed:
+            caps.append('LOGINDISABLED')
+        elif self.state == 'NONAUTH':
+            caps.append('SASL-IR')
+            caps.extend('AUTH=' + m for m in self.auth_mechanisms)
+        return tuple(caps)
 
     def read_command(self):
         """Reads command line with all literals. Returns (tag, name, args)"""
@@ -631,7 +765,7 @@ class Session(object):
     def run(self):
         if self.greeting:
             self.untagged('OK [CAPABILITY {}] Mock IMAP ready'.format(
-                ' '.join(self.capabilities)))
+                ' '.join(self.advertised())))
         while not self.closed:
             try:
                 request = self.read_command()
@@ -649,11 +783,17 @@ class Session(object):
                 self.dispatch(tag, name, rest.encode('utf-8',
                                                      'surrogateescape'),
                               literals)
+                if self._upgrade:
+                    self._upgrade_to_tls()
             except ImapProtocolError as exp:
                 self.send('{} {} {}\r\n'.format(tag, exp.status, exp)
                           .encode('utf-8'))
             except (BrokenPipeError, ConnectionError):
                 break
+            except Exception as exp:
+                # a bug of the mock must not look like a network error
+                self.send('{} BAD Internal error: {!r}\r\n'.format(
+                    tag, exp).encode('utf-8', 'replace'))
 
     def dispatch(self, tag, name, rest: bytes, literals):
         args = _parse_args(rest, literals)
@@ -670,8 +810,9 @@ class Session(object):
             is_uid = True
             name = str(args.pop(0)).upper()
         handler = getattr(self, 'cmd_' + name.lower(), None)
-        if handler is None or (name in OPTIONAL_COMMANDS and
-                               name not in self.capabilities):
+        if handler is None or (name in OPTIONAL_COMMANDS and not any(
+                c == name or c.startswith(name + '=')
+                for c in self.capabilities)):
             raise ImapProtocolError('Unknown command {}'.format(name), 'BAD')
         message = handler(args, is_uid) if is_uid else handler(args)
         if isinstance(message, tuple):
@@ -694,7 +835,7 @@ class Session(object):
 
     # -- commands: any state ------------------------------------------------
     def cmd_capability(self, args):
-        self.untagged('CAPABILITY ' + ' '.join(self.capabilities))
+        self.untagged('CAPABILITY ' + ' '.join(self.advertised()))
 
     def cmd_noop(self, args):
         if self.mailbox:
@@ -718,12 +859,96 @@ class Session(object):
             raise ImapProtocolError(
                 '[REFERRAL imap://referral@other.example.com/] '
                 'Try another server')
+        if self.login_requires_tls and not self.tls:
+            raise ImapProtocolError(
+                '[PRIVACYREQUIRED] Plaintext authentication disallowed on '
+                'non-secure (SSL/TLS) connections.')
         if self.store.users.get(user) != password:
             raise ImapProtocolError(
                 '[AUTHENTICATIONFAILED] Authentication failed.')
         self.state = 'AUTH'
         self.user = user
-        return 'CAPABILITY ' + ' '.join(self.capabilities), 'Logged in'
+        return 'CAPABILITY ' + ' '.join(self.advertised()), 'Logged in'
+
+    def cmd_starttls(self, args):
+        if self.state != 'NONAUTH':
+            raise ImapProtocolError('STARTTLS only before login', 'BAD')
+        if self.tls or self.starttls_context is None or self.sock is None:
+            raise ImapProtocolError('TLS is not available', 'BAD')
+        self._upgrade = True
+        return 'Begin TLS negotiation now'
+
+    def _upgrade_to_tls(self):
+        """After the tagged OK of STARTTLS: handshake, new streams"""
+        self._upgrade = False
+        self.sock = self.starttls_context.wrap_socket(self.sock,
+                                                      server_side=True)
+        self.rfile = self.sock.makefile('rb')
+        self.wfile = self.sock.makefile('wb', buffering=0)
+        self.tls = True
+
+    def _continuation(self, text: bytes = b'') -> Optional[bytes]:
+        """``+ <base64>`` and the answer of the client, None if it cancelled
+        with ``*``"""
+        self.send(b'+ ' + base64.b64encode(text) + CRLF)
+        line = self.rfile.readline().rstrip(b'\r\n')
+        if line == b'*' or not line and not text:
+            return None if line == b'*' else b''
+        return base64.b64decode(line)
+
+    def cmd_authenticate(self, args):
+        if self.state != 'NONAUTH':
+            raise ImapProtocolError('Already authenticated', 'BAD')
+        if self.login_requires_tls and not self.tls:
+            raise ImapProtocolError(
+                '[PRIVACYREQUIRED] Plaintext authentication disallowed on '
+                'non-secure (SSL/TLS) connections.')
+        mechanism = str(args[0]).upper() if args else ''
+        if mechanism not in self.auth_mechanisms:
+            raise ImapProtocolError(
+                'Unsupported authentication mechanism', 'NO')
+        if len(args) > 1:   # SASL-IR: initial response in the command
+            initial = args[1].decode() if isinstance(args[1], bytes) \
+                else str(args[1])
+            data = b'' if initial == '=' else base64.b64decode(initial)
+        else:
+            data = self._continuation()
+            if data is None:
+                raise ImapProtocolError('Authentication cancelled', 'BAD')
+        user = None
+        if mechanism == 'PLAIN':
+            parts = data.split(b'\0')
+            if len(parts) == 3 and \
+                    self.store.users.get(parts[1].decode()) == parts[2].decode():
+                user = parts[1].decode()
+        else:
+            fields = {}
+            text = data.decode('utf-8', 'replace')
+            if mechanism == 'OAUTHBEARER':
+                text = text.replace('n,a=', 'user=', 1)
+            for part in text.split('\x01'):
+                key, _, value = part.partition('=')
+                fields[key.split(',')[0]] = value.split(',')[0] \
+                    if key.startswith(('user', 'n')) else value
+            token = fields.get('auth', '')
+            token = token[len('Bearer '):] if token.startswith('Bearer ') \
+                else None
+            candidate = fields.get('user')
+            if candidate and token and self.tokens.get(candidate) == token:
+                user = candidate
+            elif mechanism in ('XOAUTH2', 'OAUTHBEARER'):
+                # the failure is sent as a challenge with JSON (RFC 7628),
+                # the client answers with an empty line
+                self.send(b'+ ' + base64.b64encode(
+                    b'{"status":"401","schemes":"Bearer","scope":"mail"}')
+                    + CRLF)
+                self.rfile.readline()
+        if user is None:
+            raise ImapProtocolError(
+                '[AUTHENTICATIONFAILED] Authentication failed.')
+        self.state = 'AUTH'
+        self.user = user
+        return 'CAPABILITY ' + ' '.join(self.advertised()), 'Authenticated'
 
     def cmd_namespace(self, args):
         self.need_auth()
@@ -764,6 +989,8 @@ class Session(object):
                      else '\\HasNoChildren']
             if not box.selectable:
                 attrs.append('\\Noselect')
+            if box.special_use:
+                attrs.append(box.special_use)
             self.send(b'* %s (%s) "%s" %s\r\n' % (
                 kind.encode(), ' '.join(attrs).encode(),
                 DELIMITER.encode(), quote_mailbox(box.name)))
@@ -820,6 +1047,8 @@ class Session(object):
         self.untagged('OK [UIDVALIDITY {}] UIDs valid'.format(
             box.uidvalidity))
         self.untagged('OK [UIDNEXT {}] Predicted next UID'.format(box.uidnext))
+        self.untagged('OK [HIGHESTMODSEQ {}] Highest'.format(
+            box.highestmodseq))
         self.untagged('OK [PERMANENTFLAGS ({} \\*)] Limited'.format(
             ' '.join(SYSTEM_FLAGS)))
         return ('READ-ONLY' if readonly else 'READ-WRITE',
@@ -977,7 +1206,18 @@ class Session(object):
             expanded.extend(macros.get(str(item).upper(), [item]))
         if is_uid and 'UID' not in [str(i).upper() for i in expanded]:
             expanded.insert(0, 'UID')
+        changed_since = None
+        if len(args) > 2 and isinstance(args[2], list):
+            modifier = [str(i).upper() for i in args[2]]
+            if modifier[:1] == ['CHANGEDSINCE']:
+                changed_since = int(modifier[1])
+                if 'MODSEQ' not in [str(i).upper() for i in expanded]:
+                    expanded.append('MODSEQ')
+                if 'UID' not in [str(i).upper() for i in expanded]:
+                    expanded.insert(0, 'UID')
         for seq, msg in self._sequence(args[0], is_uid):
+            if changed_since is not None and msg.modseq <= changed_since:
+                continue
             self._send_fetch(seq, msg, expanded)
         return None
 
@@ -991,6 +1231,8 @@ class Session(object):
                 out.append(b'UID %d' % msg.uid)
             elif key == 'FLAGS':
                 out.append(b'FLAGS ' + format_flags(msg.flags))
+            elif key == 'MODSEQ':
+                out.append(b'MODSEQ (%d)' % msg.modseq)
             elif key == 'INTERNALDATE':
                 out.append(b'INTERNALDATE ' + quote(internaldate(msg.date)))
             elif key == 'RFC822.SIZE':
@@ -1013,9 +1255,7 @@ class Session(object):
                 if not match:
                     raise ImapProtocolError('Bad fetch item {}'.format(text),
                                             'BAD')
-                data = body_section(msg, match.group(2))
-                if data is None:
-                    data = b''
+                data = body_section(msg, match.group(2)) or b''
                 label = 'BODY[{}]'.format(match.group(2))
                 if match.group(3) is not None:
                     start, length = int(match.group(3)), int(match.group(4))
@@ -1031,6 +1271,8 @@ class Session(object):
                                         'BAD')
         if mark_seen:
             msg.flags.add('\\Seen')
+            if self.mailbox is not None:
+                self.mailbox.touch(msg)
             out.append(b'FLAGS ' + format_flags(msg.flags))
         self.send(b'* %d FETCH (%s)\r\n' % (seq, b' '.join(out)))
 
@@ -1053,6 +1295,7 @@ class Session(object):
                 msg.flags |= flags
             else:
                 msg.flags -= flags
+            self.mailbox.touch(msg)
             if not silent:
                 self.send(b'* %d FETCH (%sFLAGS %s)\r\n' % (
                     seq, b'UID %d ' % msg.uid if is_uid else b'',
@@ -1084,23 +1327,82 @@ class Session(object):
             target.uidvalidity, ','.join(str(m.uid) for _, m in pairs),
             ','.join(map(str, uids))), 'Copy completed'
 
-    def _expunge(self, announce=True):
+    def cmd_move(self, args, is_uid=False):
+        self.need_selected()
+        if self.readonly:
+            raise ImapProtocolError('[READ-ONLY] Mailbox is read only')
+        target = self.store.get(self._name(args[1]))
+        if target is None:
+            raise ImapProtocolError('[TRYCREATE] No such mailbox')
+        pairs = self._sequence(args[0], is_uid)
+        source = self.mailbox
+        new_uids = []
+        with self.store.lock:
+            for _, msg in pairs:
+                new_uids.append(target.add(msg.raw, msg.flags, msg.date).uid)
+            removed = 0
+            self.untagged('OK [COPYUID {} {} {}] Moved'.format(
+                target.uidvalidity, ','.join(str(m.uid) for _, m in pairs),
+                ','.join(map(str, new_uids))))
+            for seq, msg in pairs:
+                source.messages.remove(msg)
+                self.untagged('{} EXPUNGE'.format(seq - removed))
+                removed += 1
+        return 'Move completed'
+
+    def _sorted(self, keys, is_uid, criteria):
+        box = self.mailbox
+        total = len(box.messages)
+        found = [(seq, msg) for seq, msg in enumerate(box.messages, 1)
+                 if matches(msg, seq, total, criteria)]
+        if keys is not None:
+            found = sort_messages(found, keys)
+        return [msg.uid if is_uid else seq for seq, msg in found]
+
+    def cmd_sort(self, args, is_uid=False):
+        self.need_selected()
+        if not isinstance(args[0], list):
+            raise ImapProtocolError('SORT needs a list of criteria', 'BAD')
+        keys = [str(k).upper() for k in args[0]]
+        result = self._sorted(keys, is_uid, args[2:])
+        self.send(b'* SORT' + b''.join(b' %d' % i for i in result) + CRLF)
+
+    def cmd_thread(self, args, is_uid=False):
+        self.need_selected()
+        algorithm = str(args[0]).upper()
+        if algorithm not in ('REFERENCES', 'ORDEREDSUBJECT'):
+            raise ImapProtocolError('Unknown thread algorithm', 'BAD')
+        box = self.mailbox
+        total = len(box.messages)
+        found = [(seq, msg) for seq, msg in enumerate(box.messages, 1)
+                 if matches(msg, seq, total, args[2:])]
+        text = thread_messages(found, algorithm, is_uid)
+        self.send(b'* THREAD ' + text.encode() + CRLF)
+
+    def _expunge(self, announce=True, only_uids=None):
         box = self.mailbox
         index = 1
         with self.store.lock:
             while index <= len(box.messages):
-                if '\\Deleted' in box.messages[index - 1].flags:
+                msg = box.messages[index - 1]
+                if '\\Deleted' in msg.flags and (
+                        only_uids is None or msg.uid in only_uids):
                     del box.messages[index - 1]
                     if announce:
                         self.untagged('{} EXPUNGE'.format(index))
                 else:
                     index += 1
 
-    def cmd_expunge(self, args):
+    def cmd_expunge(self, args, is_uid=False):
         self.need_selected()
         if self.readonly:
             raise ImapProtocolError('[READ-ONLY] Mailbox is read only')
-        self._expunge()
+        if is_uid:
+            # UID EXPUNGE (UIDPLUS): only messages of the set
+            only = {msg.uid for _, msg in self._sequence(args[0], True)}
+            self._expunge(only_uids=only)
+        else:
+            self._expunge()
 
 
 def quote_mailbox(name: str) -> bytes:
@@ -1123,10 +1425,18 @@ class _Handler(socketserver.StreamRequestHandler):
 
     def handle(self):
         server = self.server.mock
-        session = Session(self.rfile, self.wfile, server.store, server.hooks,
-                          capabilities=server.capabilities)
+        session = Session(
+            self.rfile, self.wfile, server.store, server.hooks,
+            capabilities=server.capabilities, sock=self.request,
+            starttls_context=server.starttls_context,
+            tls=server.implicit_tls, tokens=server.tokens,
+            login_requires_tls=server.login_requires_tls,
+            auth_mechanisms=server.auth_mechanisms)
         server.sessions.append(session)
-        session.run()
+        try:
+            session.run()
+        finally:
+            session.shutdown()
 
 
 class _TCPServer(socketserver.ThreadingTCPServer):
@@ -1148,14 +1458,29 @@ class _TCPServer(socketserver.ThreadingTCPServer):
 class MockImapServer(object):
     """IMAP server listening on 127.0.0.1 in a background thread"""
 
-    def __init__(self, ssl_context: ssl.SSLContext = None):
+    def __init__(self, ssl_context: ssl.SSLContext = None,
+                 starttls: bool = False, login_requires_tls: bool = False,
+                 tokens: Optional[dict] = None):
+        """
+        :param ssl_context: server side context. TLS from the first byte
+            (port 993) unless ``starttls`` is set
+        :param starttls: offer STARTTLS (port 143) with ``ssl_context``
+        :param login_requires_tls: LOGINDISABLED and no AUTHENTICATE before
+            TLS is on
+        :param tokens: ``{'user': 'access token'}`` for XOAUTH2/OAUTHBEARER
+        """
         self.store = Store()
-        self.hooks = {}
+        self.hooks: dict = {}
         self.capabilities = CAPABILITIES
+        self.auth_mechanisms = AUTH_MECHANISMS
+        self.tokens = tokens if tokens is not None else {}
+        self.login_requires_tls = login_requires_tls
+        self.implicit_tls = bool(ssl_context) and not starttls
+        self.starttls_context = ssl_context if starttls else None
         self.sessions: List[Session] = []
         self._server = _TCPServer(('127.0.0.1', 0), _Handler, self,
-                                  ssl_context)
-        self.host, self.port = self._server.server_address
+                                  None if starttls else ssl_context)
+        self.host, self.port = self._server.server_address[:2]
         self._thread = threading.Thread(target=self._server.serve_forever,
                                         kwargs={'poll_interval': 0.01},
                                         daemon=True)
@@ -1187,6 +1512,18 @@ class MockImapServer(object):
         message = self.mailbox(mailbox).add(normalize_crlf(raw), flags, date)
         self.push(mailbox)
         return message
+
+    def reset_mailbox(self, mailbox: str):
+        """Empties the mailbox and changes its UIDVALIDITY like a server does
+        when it has to renumber messages"""
+        box = self.mailbox(mailbox)
+        box.messages.clear()
+        box.uidnext = 1
+        box.uidvalidity += 1000
+
+    def set_special_use(self, mailbox: str, attribute: str):
+        """``set_special_use('Sent', '\\\\Sent')``"""
+        self.mailbox(mailbox).special_use = attribute
 
     def push(self, mailbox: str):
         """Wakes up clients which are in IDLE with that mailbox selected"""

@@ -8,6 +8,7 @@
     :license: WTFPL, see LICENSE for more details.
 """
 import imaplib
+import select
 import socket
 import ssl
 
@@ -17,9 +18,11 @@ from datetime import datetime
 
 from typing import Any
 
+from .constants import DEFAULT_MAX_LITERAL_SIZE, debug_level
 from .tls import build_ssl_context
 from .exceptions.base import ImapClientError, ImapClientAbort, \
-    ImapClientReadOnlyError, ImapByeByeException, ImapRuntimeError
+    ImapClientReadOnlyError, ImapByeByeException, ImapRuntimeError, \
+    ImapLiteralTooLarge
 
 imaplib.IMAP4.error = ImapClientError
 imaplib.IMAP4.abort = ImapClientAbort
@@ -41,7 +44,92 @@ def _profile(func):
     return wrapper
 
 
-class IMAP4(imaplib.IMAP4):
+class _LimitedLiterals(object):
+    """Refuses literals which are bigger than ``max_literal_size``: a server
+    could announce ``{4000000000}`` and keep the client reading for ever"""
+
+    max_literal_size = DEFAULT_MAX_LITERAL_SIZE
+
+    def read(self, size):
+        if size > self.max_literal_size:
+            raise ImapLiteralTooLarge(
+                'Server announced a literal of {} bytes, the limit is '
+                '{}'.format(size, self.max_literal_size))
+        return super().read(size)
+
+
+_CHUNK = 1 << 16
+_MAXLINE = 1000000   # the same limit as imaplib
+
+
+class _SocketReader(_LimitedLiterals):
+    """Reads lines and literals from ``self.sock`` with its own buffer.
+
+    ``imaplib`` reads through a file object: a timeout of the socket breaks
+    that file for good (python < 3.14) and it can not tell if data is
+    waiting. Its ``read`` and ``readline`` are meant to be replaced, this
+    does it the same way on every python version. :meth:`has_data` is what
+    IDLE needs.
+    """
+
+    def _buffer(self) -> bytearray:
+        # imaplib calls read() while it is still in __init__
+        buffer = self.__dict__.get('_rbuf')
+        if buffer is None:
+            buffer = self.__dict__['_rbuf'] = bytearray()
+        return buffer
+
+    def _fill(self, want: int = _CHUNK) -> None:
+        data = self.sock.recv(max(_CHUNK, min(want, 1 << 22)))
+        if not data:
+            raise self.abort('socket error: EOF')
+        self._buffer().extend(data)
+
+    def read(self, size):
+        """Exactly ``size`` bytes"""
+        if size > self.max_literal_size:
+            raise ImapLiteralTooLarge(
+                'Server announced a literal of {} bytes, the limit is '
+                '{}'.format(size, self.max_literal_size))
+        buffer = self._buffer()
+        while len(buffer) < size:
+            self._fill(size - len(buffer))
+        if len(buffer) == size:
+            data = bytes(buffer)
+            buffer.clear()
+        else:
+            data = bytes(buffer[:size])
+            del buffer[:size]
+        return data
+
+    def readline(self):
+        """One line with its line end"""
+        buffer = self._buffer()
+        start = 0
+        while True:
+            end = buffer.find(b'\n', start)
+            if end >= 0:
+                break
+            if len(buffer) > _MAXLINE:
+                raise self.error('got more than %d bytes' % _MAXLINE)
+            start = len(buffer)
+            self._fill()
+        line = bytes(buffer[:end + 1])
+        del buffer[:end + 1]
+        return line
+
+    def has_data(self, timeout: float = 0) -> bool:
+        """True if a response (or the end of the connection) is waiting:
+        waits up to ``timeout`` seconds"""
+        if b'\n' in self._buffer():
+            return True
+        if getattr(self.sock, 'pending', None) and self.sock.pending():
+            return True
+        readable, _, _ = select.select([self.sock], [], [], max(0, timeout))
+        return bool(readable)
+
+
+class IMAP4(_SocketReader, imaplib.IMAP4):
 
     def __init__(self, host: Any, port: int, timeout: int=60):
         self._timeout = timeout
@@ -67,12 +155,12 @@ class IMAP4(imaplib.IMAP4):
     if __debug__:
         def __getattribute__(self, item):
             item = super().__getattribute__(item)
-            if imaplib.Debug > 5 and isinstance(item, collections.abc.Callable):
+            if debug_level() > 5 and isinstance(item, collections.abc.Callable):
                     return _profile(item)
             return item
 
 
-class IMAP4SSL(imaplib.IMAP4_SSL):
+class IMAP4SSL(_SocketReader, imaplib.IMAP4_SSL):
 
     def __init__(self, host: Any, port: int, keyfile=None, certfile=None,
                  ssl_context=None, timeout: int=60):
@@ -95,7 +183,7 @@ class IMAP4SSL(imaplib.IMAP4_SSL):
             raise ImapRuntimeError(excp)
 
 
-class IMAP4Stream(imaplib.IMAP4_stream):
+class IMAP4Stream(_LimitedLiterals, imaplib.IMAP4_stream):
 
     def __init__(self, command: str):
         super().__init__(command=command.replace('stream:/', '', 1))

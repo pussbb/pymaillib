@@ -19,6 +19,8 @@ class ImapIDCommand(ImapBaseCommand):
 
     """
 
+    idempotent = True
+
     _COMMAND = 'ID'
 
     def error_message(self):

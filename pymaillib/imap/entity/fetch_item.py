@@ -11,11 +11,13 @@ from datetime import datetime
 
 from typing import Any, List, Tuple
 
+from typing import Optional
+
 from ..utils import parse_datetime, decode_list_items
 from .body_structure import BodyStructure
 from .envelope import Envelope
 
-FETCH_ITEMS = {}
+FETCH_ITEMS: dict = {}
 __all__ = ['FETCH_ITEMS']
 
 
@@ -26,7 +28,7 @@ class FetchItem(object):
 
     __slots__ = ('_part', '_size', '_start_from')
 
-    name = None
+    name: Optional[bytes] = None
     allow_part = False
     partial = False
 
@@ -106,6 +108,27 @@ class FetchItem(object):
         :return:
         """
         raise NotImplementedError
+
+
+class MODSEQFetchItem(FetchItem):
+    """MODSEQ (CONDSTORE, RFC 7162)
+         The mod-sequence of the message: grows every time the message
+         (its flags) is changed.
+    """
+
+    __slots__ = ()
+
+    name = rb'MODSEQ'
+
+    @staticmethod
+    def build(atom_data, value) -> Any:
+        """``MODSEQ (624140003)``
+
+        :return: int
+        """
+        if isinstance(value, list):
+            value = value[0] if value else None
+        return int(value) if value is not None else None
 
 
 class UIDFetchItem(FetchItem):
@@ -298,7 +321,7 @@ class BodyStructureFetchItem(FetchItem):
     name = rb'BODYSTRUCTURE'
 
     @staticmethod
-    def build(atom_data, value) -> 'BODYSTRUCTURE':
+    def build(atom_data, value) -> BodyStructure:
         """BODYSTRUCTURE
          A parenthesized list that describes the [MIME-IMB] body
          structure of a message.  This is computed by the server by

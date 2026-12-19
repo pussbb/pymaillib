@@ -39,7 +39,7 @@ class SearchQueryBuilder(BaseQueryBuilder):
 
     def answered(self) -> 'SearchQueryBuilder':
         """ANSWERED
-         Messages with the \Answered flag set.
+         Messages with the \\Answered flag set.
         :return: SearchQueryBuilderSearchQueryBuilder
         """
         self.__items.add('ANSWERED')
@@ -88,7 +88,7 @@ class SearchQueryBuilder(BaseQueryBuilder):
 
     def deleted(self) -> 'SearchQueryBuilder':
         """DELETED
-         Messages with the \Deleted flag set.
+         Messages with the \\Deleted flag set.
         :return: SearchQueryBuilder
         """
         self.__items.add('DELETED')
@@ -96,7 +96,7 @@ class SearchQueryBuilder(BaseQueryBuilder):
 
     def draft(self) -> 'SearchQueryBuilder':
         """DRAFT
-         Messages with the \Draft flag set.
+         Messages with the \\Draft flag set.
         :return: SearchQueryBuilder
         """
         self.__items.add('DRAFT')
@@ -104,7 +104,7 @@ class SearchQueryBuilder(BaseQueryBuilder):
 
     def flagged(self) -> 'SearchQueryBuilder':
         """FLAGGED
-        Messages with the \Flagged flag set.
+        Messages with the \\Flagged flag set.
         :return: SearchQueryBuilder
         """
         self.__items.add('FLAGGED')
@@ -156,7 +156,7 @@ class SearchQueryBuilder(BaseQueryBuilder):
 
     def new(self) -> 'SearchQueryBuilder':
         """NEW
-         Messages that have the \Recent flag set but not the \Seen flag.
+         Messages that have the \\Recent flag set but not the \\Seen flag.
          This is functionally equivalent to "(RECENT UNSEEN)".
         :return: SearchQueryBuilder
         """
@@ -175,7 +175,7 @@ class SearchQueryBuilder(BaseQueryBuilder):
 
     def old(self) -> 'SearchQueryBuilder':
         """ OLD
-         Messages that do not have the \Recent flag set.  This is
+         Messages that do not have the \\Recent flag set.  This is
          functionally equivalent to "NOT RECENT" (as opposed to "NOT
          NEW").
         :return: SearchQueryBuilder
@@ -205,7 +205,7 @@ class SearchQueryBuilder(BaseQueryBuilder):
 
     def recent(self) -> 'SearchQueryBuilder':
         """RECENT
-         Messages that have the \Recent flag set.
+         Messages that have the \\Recent flag set.
         :return: SearchQueryBuilder
         """
         self.__items.add('RECENT')
@@ -213,7 +213,7 @@ class SearchQueryBuilder(BaseQueryBuilder):
 
     def seen(self) -> 'SearchQueryBuilder':
         """SEEN
-         Messages that have the \Seen flag set.
+         Messages that have the \\Seen flag set.
         :return: SearchQueryBuilder
         """
         self.__items.add('SEEN')
@@ -311,7 +311,7 @@ class SearchQueryBuilder(BaseQueryBuilder):
 
     def unanswered(self) -> 'SearchQueryBuilder':
         """UNANSWERED
-         Messages that do not have the \Answered flag set.
+         Messages that do not have the \\Answered flag set.
         :return: SearchQueryBuilder
         """
         self.__items.add('UNANSWERED')
@@ -319,7 +319,7 @@ class SearchQueryBuilder(BaseQueryBuilder):
 
     def undeleted(self) -> 'SearchQueryBuilder':
         """UNDELETED
-         Messages that do not have the \Deleted flag set.
+         Messages that do not have the \\Deleted flag set.
         :return: SearchQueryBuilder
         """
         self.__items.add('UNDELETED')
@@ -327,7 +327,7 @@ class SearchQueryBuilder(BaseQueryBuilder):
 
     def undrfat(self) -> 'SearchQueryBuilder':
         """UNDRAFT
-         Messages that do not have the \Draft flag set.
+         Messages that do not have the \\Draft flag set.
         :return: SearchQueryBuilder
         """
         self.__items.add('UNDRAFT')
@@ -335,7 +335,7 @@ class SearchQueryBuilder(BaseQueryBuilder):
 
     def unflagged(self) -> 'SearchQueryBuilder':
         """UNFLAGGED
-         Messages that do not have the \Flagged flag set.
+         Messages that do not have the \\Flagged flag set.
         :return: SearchQueryBuilder
         """
         self.__items.add('UNFLAGGED')
@@ -352,7 +352,7 @@ class SearchQueryBuilder(BaseQueryBuilder):
 
     def unseen(self) -> 'SearchQueryBuilder':
         """UNSEEN
-         Messages that do not have the \Seen flag set.
+         Messages that do not have the \\Seen flag set.
         :return: SearchQueryBuilder
         """
         self.__items.add('UNSEEN')

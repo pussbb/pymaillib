@@ -1,0 +1,5 @@
+include LICENSE README.md pymail.ini
+include pymaillib/py.typed
+include pymaillib/imap/*.pyx
+recursive-include tests *.py
+prune dovecot_utils/build

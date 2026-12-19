@@ -18,6 +18,8 @@ class ImapFolderListCommand(ImapBaseCommand):
 
     """
 
+    idempotent = True
+
     _COMMAND = 'LIST'
 
     def __init__(self, directory: str='""', pattern:str ='*'):

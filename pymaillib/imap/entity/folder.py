@@ -89,6 +89,25 @@ class ImapFolder(ImapEntity):
             uuid.uuid5(uuid.NAMESPACE_URL, self.name).hex
         )
 
+    SPECIAL_USE = ('\\All', '\\Archive', '\\Drafts', '\\Flagged', '\\Junk',
+                   '\\Sent', '\\Trash')
+
+    @property
+    def special_use(self):
+        """RFC 6154 role of the folder: one of ``\\\\Sent``,
+        ``\\\\Drafts``, ``\\\\Trash``, ``\\\\Junk``, ``\\\\Archive``, ``\\\\All``,
+        ``\\\\Flagged`` or None
+
+        :return: str
+        """
+        known = {use.lower(): use for use in self.SPECIAL_USE}
+        for attribute in self.__attributes:
+            if isinstance(attribute, bytes):
+                attribute = attribute.decode('utf-8', 'replace')
+            if attribute.lower() in known:
+                return known[attribute.lower()]
+        return None
+
     @property
     def folder_class(self):
         """Scalix attribute

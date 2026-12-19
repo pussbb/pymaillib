@@ -8,10 +8,10 @@
     :license: WTFPL, see LICENSE for more details.
 """
 
-from . import ImapClientException, ImapAuthorizationException
+from . import ImapClientError, ImapAuthorizationException
 
 
-class ImapUnavailable(ImapClientException):
+class ImapUnavailable(ImapClientError):
     """UNAVAILABLE
     Temporary failure because a subsystem is down.  For example, an
     IMAP server that uses a Lightweight Directory Access Protocol
@@ -80,7 +80,7 @@ class ImapExpired(ImapAuthorizationException):
     pass
 
 
-class ImapPrivacyRequired(ImapClientException):
+class ImapPrivacyRequired(ImapClientError):
     """PRIVACYREQUIRED
     The operation is not permitted due to a lack of privacy.  If
     Transport Layer Security (TLS) is not in use, the client could
@@ -98,7 +98,7 @@ class ImapPrivacyRequired(ImapClientException):
     pass
 
 
-class ImapContactAdmin(ImapClientException):
+class ImapContactAdmin(ImapClientError):
     """CONTACTADMIN
     The user should contact the system administrator or support desk.
 
@@ -110,7 +110,7 @@ class ImapContactAdmin(ImapClientException):
     pass
 
 
-class ImapNoPermit(ImapClientException):
+class ImapNoPermit(ImapClientError):
     """NOPERM
     The access control system (e.g., Access Control List (ACL), see
     [RFC4314]) does not permit this user to carry out an operation,
@@ -124,7 +124,7 @@ class ImapNoPermit(ImapClientException):
     pass
 
 
-class ImapInUse(ImapClientException):
+class ImapInUse(ImapClientError):
     """INUSE
     An operation has not been carried out because it involves
     sawing off a branch someone else is sitting on.  Someone else
@@ -142,7 +142,7 @@ class ImapInUse(ImapClientException):
     pass
 
 
-class ImapExpungeIssued(ImapClientException):
+class ImapExpungeIssued(ImapClientError):
     """EXPUNGEISSUED
     Someone else has issued an EXPUNGE for the same mailbox.  The
     client may want to issue NOOP soon.  [RFC2180] discusses this
@@ -157,7 +157,7 @@ class ImapExpungeIssued(ImapClientException):
     pass
 
 
-class ImapCorruption(ImapClientException):
+class ImapCorruption(ImapClientError):
     """CORRUPTION
     The server discovered that some relevant data (e.g., the
     mailbox) are corrupt.  This response code does not include any
@@ -172,7 +172,7 @@ class ImapCorruption(ImapClientException):
     pass
 
 
-class ImapServerBug(ImapClientException):
+class ImapServerBug(ImapClientError):
     """SERVERBUG
     The server encountered a bug in itself or violated one of its
     own invariants.
@@ -185,7 +185,7 @@ class ImapServerBug(ImapClientException):
     pass
 
 
-class ImapClientBug(ImapClientException):
+class ImapClientBug(ImapClientError):
     """CLIENTBUG
     The server has detected a client bug.  This can accompany all
     of OK, NO, and BAD, depending on what the client bug is.
@@ -202,7 +202,7 @@ class ImapClientBug(ImapClientException):
     pass
 
 
-class ImapCannot(ImapClientException):
+class ImapCannot(ImapClientError):
     """CANNOT
     The operation violates some invariant of the server and can
     never succeed.
@@ -215,7 +215,7 @@ class ImapCannot(ImapClientException):
     pass
 
 
-class ImapLimit(ImapClientException):
+class ImapLimit(ImapClientError):
     """LIMIT
     The operation ran up against an implementation limit of some
     kind, such as the number of flags on a single message or the
@@ -229,7 +229,7 @@ class ImapLimit(ImapClientException):
     pass
 
 
-class ImapOverQuota(ImapClientException):
+class ImapOverQuota(ImapClientError):
     """OVERQUOTA
     The user would be over quota after the operation.  (The user
     may or may not be over quota already.)
@@ -248,7 +248,7 @@ class ImapOverQuota(ImapClientException):
     pass
 
 
-class ImapAlreadyExists(ImapClientException):
+class ImapAlreadyExists(ImapClientError):
     """ALREADYEXISTS
     The operation attempts to create something that already exists,
     such as when the CREATE or RENAME directories attempt to create
@@ -262,7 +262,7 @@ class ImapAlreadyExists(ImapClientException):
     pass
 
 
-class ImapNoneExistent(ImapClientException):
+class ImapNoneExistent(ImapClientError):
     """NONEXISTENT
     The operation attempts to delete something that does not exist.
     Similar to ALREADYEXISTS.
@@ -274,7 +274,7 @@ class ImapNoneExistent(ImapClientException):
     pass
 
 
-class ImapTryCreate(ImapClientException):
+class ImapTryCreate(ImapClientError):
     """If the destination mailbox does not exist, a server MUST return an
       error, and MUST NOT automatically create the mailbox.  Unless it
       is certain that the destination mailbox can not be created, the

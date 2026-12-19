@@ -89,7 +89,7 @@ class ImapUnit(BaseTestCase):
 
 
 class Imap(MockServerTestCase):
-    """ImapClient against tests/mock_imap.py"""
+    """ImapClient against pymaillib/testing/imap_server.py"""
 
     def setUp(self):
         super().setUp()

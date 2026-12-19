@@ -119,3 +119,23 @@ class ImapResponseParserError(ImapRuntimeError):
 
     """
     pass
+
+
+class ImapUidValidityChanged(ImapRuntimeError):
+    """UIDVALIDITY of the folder is not the same as it was when the message
+    was listed: UIDs of the old listing do not mean the same messages any
+    more. List the folder again.
+    """
+    pass
+
+
+class ImapLiteralTooLarge(ImapRuntimeError):
+    """The server announced a literal bigger than ``max_literal_size``.
+    The connection can not be used any more.
+    """
+    pass
+
+
+class ImapConnectionLost(ImapClientAbort, ImapRuntimeError):
+    """Connection to the server was lost and could not be restored"""
+    pass

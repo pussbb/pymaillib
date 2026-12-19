@@ -21,7 +21,7 @@ from pymaillib.imap.tls import build_ssl_context
 from pymaillib.imap.imap4 import IMAP4, IMAP4SSL
 from pymaillib.user import UserCredentials
 from tests.base import MockServerTestCase
-from tests.mock_imap import MockImapServer
+from pymaillib.testing import MockImapServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -45,7 +45,7 @@ class StreamTransportTest(unittest.TestCase):
     """host = ``stream://command`` talks to a process"""
 
     def client(self):
-        command = 'stream://{} -m tests.mock_imap --stdio'.format(
+        command = 'stream://{} -m pymaillib.testing --stdio'.format(
             sys.executable)
         cwd = os.getcwd()
         os.chdir(ROOT)

@@ -1,0 +1,85 @@
+[build-system]
+requires = ["setuptools>=68", "cython>=3.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pymaillib"
+version = "0.2.0"
+description = "IMAP client library: blocking and asyncio clients, lazy loaded messages, in-memory mock server for tests"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "WTFPL" }
+authors = [{ name = "pussbb", email = "pussbb@gmail.com" }]
+keywords = ["imap", "email", "mail", "asyncio", "imaplib"]
+dependencies = ["python-dateutil"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: Freely Distributable",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Programming Language :: Cython",
+    "Topic :: Communications :: Email",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/pussbb/pymaillib"
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["pymaillib*"]
+
+[tool.setuptools.package-data]
+pymaillib = ["py.typed", "imap/*.pyx"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.cibuildwheel]
+build = "cp39-* cp310-* cp311-* cp312-* cp313-* cp314-*"
+skip = "*-musllinux_i686 *-win32 *-manylinux_i686"
+test-requires = "pytest"
+test-command = "python -m pytest {project}/tests -q"
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+warn_unused_ignores = true
+implicit_optional = true
+files = ["pymaillib"]
+exclude = ["pymaillib/imap/pyimapparser"]
+
+# Old modules which are not annotated yet. New code is checked, do not add
+# modules to this list.
+[[tool.mypy.overrides]]
+module = [
+    "pymaillib.imap._parsers",
+    "pymaillib.imap.commands.fetch",
+    "pymaillib.imap.commands.folder",
+    "pymaillib.imap.commands.folders",
+    "pymaillib.imap.commands.id",
+    "pymaillib.imap.commands.message",
+    "pymaillib.imap.entity",
+    "pymaillib.imap.entity.email_message",
+    "pymaillib.imap.entity.envelope",
+    "pymaillib.imap.entity.fetch_item",
+    "pymaillib.imap.entity.folder",
+    "pymaillib.imap.imap4",
+    "pymaillib.imap.parsers",
+    "pymaillib.imap.query.builders",
+    "pymaillib.imap.query.builders.fetch",
+    "pymaillib.imap.utf7",
+    "pymaillib.imap.utils",
+    "pymaillib.mailbox",
+]
+ignore_errors = true

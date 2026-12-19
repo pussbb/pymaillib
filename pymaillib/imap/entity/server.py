@@ -3,7 +3,7 @@
 
 """
 from collections import namedtuple
-from typing import List
+from typing import List, Optional
 
 from . import SlotBasedImapEntity
 from ...user import UserInfo
@@ -49,6 +49,8 @@ def from_id_command(data: dict, host: str, port: int) -> ServerInfo:
 class ImapNamespace(SlotBasedImapEntity):
 
     __slots__ = {'name', 'separator'}
+    name: Optional[str]
+    separator: Optional[str]
 
     @staticmethod
     def build(data):
@@ -73,7 +75,7 @@ class Namespaces(SlotBasedImapEntity):
             :param items:
             :return:
             """
-            res = []
+            res: list = []
             if not items:
                 return res
             for name, separator in items:

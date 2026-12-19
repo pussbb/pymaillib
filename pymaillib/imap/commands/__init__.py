@@ -8,6 +8,7 @@
     :license: WTFPL, see LICENSE for more details.
 """
 import imaplib
+from typing import Optional
 from traceback import print_exc
 
 from ..parsers import ResponseTokenizer, get_part
@@ -24,7 +25,10 @@ class ImapBaseCommand(object):
         _COMMAND defines IMAP command name
     """
 
-    _COMMAND = None
+    _COMMAND: Optional[str] = None
+    #: The command does not change anything on the server: it may be sent
+    #: again on a new connection when the connection was lost in the middle
+    idempotent = False
 
     @property
     def name(self) -> str:
@@ -40,7 +44,7 @@ class ImapBaseCommand(object):
 
         :param imap_obj: imaplib.IMAP4
         """
-        raise NotImplemented
+        raise NotImplementedError()
 
     def error_message(self):
         """Specifies default error message for command

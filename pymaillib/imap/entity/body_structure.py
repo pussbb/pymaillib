@@ -7,7 +7,7 @@
     :copyright: (c) 2017 WTFPL.
     :license: WTFPL, see LICENSE for more details.
 """
-from typing import Iterable, List
+from typing import Iterable, Iterator, List, Optional
 
 from ..utils import build_content_part, list_to_dict, decode_parameter_value, \
     is_iterable
@@ -30,6 +30,10 @@ class SimpleBodyPart(SlotBasedImapEntity):
                  'description', 'encoding', 'size', 'charset', 'part_id',
                  'text_size', 'md5', 'disposition', 'language', 'location',
                  'name', 'filename', 'mime_id', 'content_part')
+    # for the type checker: the slots above
+    main_type: str
+    encoding: Optional[str]
+    size: Optional[int]
 
     def __init__(self, *args, mime_id=None):
         """Init main message attributes
@@ -172,20 +176,20 @@ class BodyStructure(ImapEntity):
         """
         return self.__part
 
-    def __iter__(self) -> Iterable[SimpleBodyPart]:
+    def __iter__(self) -> Iterator[SimpleBodyPart]:
         try:
-            yield from self.__part
+            yield from self.__part  # type: ignore[misc]
         except TypeError as _:
             yield self.__part
 
-    def dump(self) -> List[SimpleBodyPart]:
+    def dump(self) -> Iterator[SimpleBodyPart]:
         """Printable version
 
         :return: list
         """
         yield from self
 
-    def find_by_mime_id(self, mime_id) -> 'SimpleBodyPart':
+    def find_by_mime_id(self, mime_id) -> Optional['SimpleBodyPart']:
         """Searchers message part by his positional index
 
         :param mime_id: str
@@ -194,6 +198,7 @@ class BodyStructure(ImapEntity):
         for item in self:
             if item.mime_id == mime_id:
                 return item
+        return None
 
     def __repr__(self):
         return '{}'.format([item.dump() for item in self.dump()])

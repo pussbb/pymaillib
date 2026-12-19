@@ -62,9 +62,12 @@ class UserMailboxMockTest(MockServerTestCase):
         self.assertIsNot(box.imap(), clone.imap())
         clone.close()
 
-    def test_smtp_not_implemented(self):
-        with self.assertRaises(NotImplementedError):
-            self.mailbox().smtp()
+    def test_smtp_client(self):
+        from pymaillib.smtp import SmtpClient
+        mailbox = self.mailbox()
+        self.assertIsInstance(mailbox.smtp(), SmtpClient)
+        self.assertIs(mailbox.smtp(), mailbox.smtp())
+        mailbox.close_smtp()
 
     def test_repr(self):
         self.assertIn('user', repr(self.mailbox()))

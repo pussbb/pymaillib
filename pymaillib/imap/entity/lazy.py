@@ -141,6 +141,7 @@ class FetchRequest(NamedTuple):
     folder: Any
     uids: List[int]
     specs: Tuple[tuple, ...]
+    uidvalidity: Optional[int] = None
 
 
 def normalize_refs(args: tuple) -> Tuple[List[Unloaded], bool]:
@@ -178,7 +179,7 @@ def plan_load(refs: List[Unloaded]) -> Generator[
     (``{uid: ImapFetchedItem}`` for every request). Returns the loaded values
     in the order of ``refs``. The same plan drives the blocking and the
     asyncio client."""
-    pending = OrderedDict()
+    pending: 'OrderedDict' = OrderedDict()
     for ref in refs:
         _with_requirements(ref.entity, ref.field, pending)
 
@@ -189,7 +190,7 @@ def plan_load(refs: List[Unloaded]) -> Generator[
             raise ImapRuntimeError('Circular lazy field requirements')
 
         computed = []
-        messages = OrderedDict()   # id -> (message, [(entity, field, specs)])
+        messages: 'OrderedDict' = OrderedDict()   # id -> (message, [(entity, field, specs)])
         for entity, field in ready:
             specs = field.fetch(entity)
             if not specs:
@@ -200,19 +201,21 @@ def plan_load(refs: List[Unloaded]) -> Generator[
                 (entity, field, specs))
 
         # messages needing the same data are fetched with one command
-        groups = OrderedDict()
+        groups: 'OrderedDict' = OrderedDict()
         for target, entries in messages.values():
             specs = tuple(OrderedDict.fromkeys(
                 spec for _, _, s in entries for spec in s))
-            key = (target.folder.name, specs)
-            groups.setdefault(key, (target.folder, specs, []))[2].append(
+            key = (target.folder.name, target.uidvalidity, specs)
+            groups.setdefault(key, (target.folder, specs, [],
+                                    target.uidvalidity))[2].append(
                 (target, entries))
 
-        requests = [FetchRequest(folder, [t.uid for t, _ in members], specs)
-                    for folder, specs, members in groups.values()]
+        requests = [FetchRequest(folder, [t.uid for t, _ in members], specs,
+                                 validity)
+                    for folder, specs, members, validity in groups.values()]
         results = (yield requests) if requests else []
 
-        for (_, _, members), fetched in zip(groups.values(), results):
+        for (_, _, members, _), fetched in zip(groups.values(), results):
             for target, entries in members:
                 item = fetched.get(target.uid)
                 if item is None:
@@ -259,8 +262,7 @@ def load_sync(client, args: tuple):
         while True:
             results = []
             for request in requests:
-                if client.selected_folder != request.folder.name:
-                    client.select_folder(request.folder)
+                client.ensure_selected(request.folder, request.uidvalidity)
                 fetched = client.fetch(build_query(request.uids,
                                                    request.specs))
                 results.append({item['UID']: item for item in fetched})
@@ -278,8 +280,8 @@ async def load_async(client, args: tuple):
         while True:
             results = []
             for request in requests:
-                if client.selected_folder != request.folder.name:
-                    await client.select(request.folder)
+                await client.ensure_selected(request.folder,
+                                             request.uidvalidity)
                 fetched = [item async for item in client.fetch(
                     build_query(request.uids, request.specs))]
                 results.append({item['UID']: item for item in fetched})

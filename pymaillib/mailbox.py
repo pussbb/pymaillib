@@ -16,6 +16,7 @@ from .settings import Config
 from .user import UserCredentials
 from .imap.client import ImapClient
 from .imap.exceptions import ImapReferralsException
+from .smtp.client import SmtpClient
 
 IMAP_URL_PATTERN = r'(?P<protocol>.+?)://(?P<username>.+?);' \
                    r'(?P<auth>.+?)@(?P<host>.*)'
@@ -38,6 +39,7 @@ class UserMailbox(object):
         :return:
         """
         self.__imap_store = None
+        self.__smtp = None
         assert username, 'Username cannot be empty'
         assert password, 'Username cannot be empty'
         self.__auth_data = UserCredentials(username, password)
@@ -93,8 +95,17 @@ class UserMailbox(object):
             self.__config['imap']['host'] = _res.group('host').rstrip('/')
             return self.__create_imap_connection(attempts + 1)
 
-    def smtp(self):
-        raise NotImplementedError
+    def smtp(self) -> SmtpClient:
+        """SMTP client for the ``[smtp]`` section of the config, logged in
+        with the credentials of the user (or ``username``/``password`` of the
+        section). Use it with ``with``; the connection is opened there.
+
+        :return: SmtpClient
+        """
+        if self.__smtp is None:
+            self.__smtp = SmtpClient(self.__config.get('smtp', {}),
+                                     self.__auth_data)
+        return self.__smtp
 
     def __del__(self):
         try:
@@ -124,8 +135,10 @@ class UserMailbox(object):
 
         :return:
         """
-        pass
-        # raise NotImplementedError
+        smtp = getattr(self, '_UserMailbox__smtp', None)
+        if smtp is not None:
+            smtp.close()
+            self.__smtp = None
 
     def mailboxes(self) -> dict:
         """Get list of folders from IMAP server

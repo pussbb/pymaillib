@@ -21,6 +21,14 @@ class ExceptionsTest(unittest.TestCase):
                    if cls.__module__ == rfc5530.__name__}
         self.assertEqual(classes, set(RFC5530.values()))
 
+    def test_rfc5530_errors_are_client_errors(self):
+        # except ImapClientError catches every error response, authorization
+        # problems have their own base class
+        for code, cls in RFC5530.items():
+            if issubclass(cls, ImapAuthorizationException):
+                continue
+            self.assertTrue(issubclass(cls, ImapClientError), code)
+
     def test_codes_are_upper_case_rfc_names(self):
         for code, cls in RFC5530.items():
             self.assertEqual(code, code.upper())
@@ -49,7 +57,7 @@ class ExceptionsTest(unittest.TestCase):
             ImapBaseCommand().name
 
     def test_run_is_abstract(self):
-        with self.assertRaises(TypeError):
+        with self.assertRaises(NotImplementedError):
             ImapBaseCommand().run(None)
 
     def test_referral(self):

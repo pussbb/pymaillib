@@ -19,6 +19,8 @@ class Namespace(ImapBaseCommand):
 
     """
 
+    idempotent = True
+
     _COMMAND = 'NAMESPACE'
 
     def error_message(self):

@@ -22,6 +22,8 @@ class ImapFetchCommand(ImapBaseCommand):
 
     """
 
+    idempotent = True
+
     _COMMAND = 'FETCH'
 
     def __init__(self, query: FetchQueryBuilder):

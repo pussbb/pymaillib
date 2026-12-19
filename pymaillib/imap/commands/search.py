@@ -19,9 +19,12 @@ class ImapSearchCommand(ImapBaseCommand):
 
     """
 
+    idempotent = True
+
     _COMMAND = 'SEARCH'
 
-    def __init__(self, query: SearchQueryBuilder, charset=None):
+    def __init__(self, query: SearchQueryBuilder, charset=None,
+                 uid: bool = False):
         """Creates instance of SEARCH IMAP command
 
         Raises:
@@ -36,6 +39,7 @@ class ImapSearchCommand(ImapBaseCommand):
             raise ImapInvalidArgument('query', query)
         self.__search_query = query
         self.__charset = charset
+        self.__uid = uid
 
     def run(self, imap_obj: imaplib.IMAP4):
         """Executes IMAP SEARCH command according to the requested
@@ -43,7 +47,13 @@ class ImapSearchCommand(ImapBaseCommand):
 
         :param imap_obj:
         """
-        typ, data = imap_obj.search(self.__charset, str(self.__search_query))
+        criteria = str(self.__search_query)
+        if self.__uid:
+            args = ['SEARCH'] + (['CHARSET', self.__charset]
+                                 if self.__charset else []) + [criteria]
+            typ, data = imap_obj.uid(*args)
+        else:
+            typ, data = imap_obj.search(self.__charset, criteria)
         self.check_response(typ, data)
         if not data:
             return []

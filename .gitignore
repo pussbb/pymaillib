@@ -53,3 +53,7 @@ dovecot_utils.c
 /examples/*/pymaillib
 /examples/*/*.ini
 .venv/
+pyimapparser.c
+*.whl
+.mypy_cache/
+.pytest_cache/

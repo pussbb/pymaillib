@@ -120,10 +120,18 @@ class ImapMessage(LazyEntity):
     """Message of a folder, see the module documentation"""
 
     def __init__(self, folder: ImapFolder, uid: int, flags=(), envelope=None,
-                 size: int = None, internal_date=None):
+                 size: int = None, internal_date=None, uidvalidity: int = None,
+                 modseq: int = None):
         super().__init__()
         self.folder = folder
         self.uid = uid
+        #: UIDVALIDITY of the folder when the message was listed. Loading
+        #: or changing the message fails if the folder has another one now
+        self.uidvalidity = uidvalidity
+        #: CONDSTORE mod-sequence (None if server does not support it)
+        self.modseq = modseq
+        #: True after the message was deleted
+        self.expunged = False
         self.flags = list(flags or [])
         self.size = size
         self.internal_date = internal_date
@@ -132,13 +140,13 @@ class ImapMessage(LazyEntity):
             setattr(self, name, getattr(envelope, name, None))
 
     @classmethod
-    def from_fetched(cls, folder: ImapFolder, item: ImapFetchedItem) \
-            -> 'ImapMessage':
+    def from_fetched(cls, folder: ImapFolder, item: ImapFetchedItem,
+                     uidvalidity: int = None) -> 'ImapMessage':
         """Creates message from the result of FETCH (UID FLAGS ENVELOPE
         RFC822.SIZE INTERNALDATE)"""
         return cls(folder, item['UID'], item.get('FLAGS'),
                    item.get('ENVELOPE'), item.get('RFC822.SIZE'),
-                   item.get('INTERNALDATE'))
+                   item.get('INTERNALDATE'), uidvalidity, item.get('MODSEQ'))
 
     @property
     def seen(self) -> bool:

@@ -36,17 +36,16 @@ def build_ssl_context(settings: dict) -> ssl.SSLContext:
         cafile=settings.get('cafile') or None,
         capath=settings.get('capath') or None,
     )
-    if not _is_true(settings.get('verify', True)):
+    if not is_true(settings.get('verify', True)):
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
-    if settings.get('certfile') or settings.get('keyfile'):
-        context.load_cert_chain(settings.get('certfile') or
-                                settings.get('keyfile'),
-                                settings.get('keyfile') or None)
+    certfile = settings.get('certfile') or settings.get('keyfile')
+    if certfile:
+        context.load_cert_chain(certfile, settings.get('keyfile') or None)
     return context
 
 
-def _is_true(value: Optional[object]) -> bool:
+def is_true(value: Optional[object]) -> bool:
     if isinstance(value, str):
         return value.strip().lower() not in ('0', 'no', 'false', 'off', '')
     return bool(value)

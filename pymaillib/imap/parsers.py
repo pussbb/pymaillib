@@ -8,17 +8,18 @@
     :license: WTFPL, see LICENSE for more details.
 """
 import os
-import warnings
 
+#: True if the compiled (Cython) tokenizer is used, False for the pure python
+#: one. Set ``PYMAILLIB_PURE_PYTHON=1`` to force python implementation.
+COMPILED = False
 
 try:
     if os.environ.get('PYMAILLIB_PURE_PYTHON'):
         raise ImportError('compiled parser disabled by PYMAILLIB_PURE_PYTHON')
     from .pyimapparser import ResponseTokenizer, parse_atom_name, get_part
+    COMPILED = True
 except ImportError as _:
-    if not os.environ.get('PYMAILLIB_PURE_PYTHON'):
-        warnings.warn('Failed to load c++ parser module. Using slower version'
-                      ' of parser', RuntimeWarning)
+    # the compiled module is optional (no compiler, PyPy ...)
     from ._parsers import ResponseTokenizer, parse_atom_name, get_part
 
 from .entity.fetch_item import FETCH_ITEMS

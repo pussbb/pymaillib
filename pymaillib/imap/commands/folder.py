@@ -25,6 +25,8 @@ class ImapFolderDetailsCommand(ImapBaseCommand):
 
     """
 
+    idempotent = True
+
     _COMMAND = 'EXAMINE'
 
     def __init__(self, folder: ImapFolder, readonly=True):

@@ -22,13 +22,13 @@ class BaseTestCase(unittest.TestCase):
 
 
 class MockServerTestCase(unittest.TestCase):
-    """Starts a mock IMAP server (tests/mock_imap.py) for every test"""
+    """Starts a mock IMAP server (pymaillib/testing/imap_server.py) for every test"""
 
     USER = 'user'
     PASSWORD = 'secret'
 
     def setUp(self):
-        from tests.mock_imap import MockImapServer
+        from pymaillib.testing import MockImapServer
         self.server = MockImapServer().start()
         self.addCleanup(self.server.stop)
         self.settings = {

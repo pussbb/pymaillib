@@ -25,6 +25,7 @@ class FetchQueryBuilder(BaseQueryBuilder):
         self.fetch_uid()
         self.__peek = False
         self.__header_items = set()
+        self.__changed_since = None
 
     def add(self, *args) -> 'FetchQueryBuilder':
         """Add some data items for IMAP FETCH command
@@ -56,9 +57,10 @@ class FetchQueryBuilder(BaseQueryBuilder):
                 ' '.join(self.__header_items)
             )
             header_items = str(self.__body_item(self.__peek, items, 0))
-        return self._build_range(), '({})'.format(
-            ' '.join(list(self.__items) + [header_items])
-        )
+        items = '({})'.format(' '.join(list(self.__items) + [header_items]))
+        if self.__changed_since is not None:
+            items += ' (CHANGEDSINCE {})'.format(self.__changed_since)
+        return self._build_range(), items
 
     def __repr__(self) -> str:
         return ' '.join(self.build())
@@ -71,6 +73,23 @@ class FetchQueryBuilder(BaseQueryBuilder):
         :return: FetchQueryBuilder obj
         """
         return FETCH_ITEMS.get(name, FetchItem)()
+
+    def fetch_modseq(self) -> 'FetchQueryBuilder':
+        """MODSEQ (needs CONDSTORE)
+
+        :return: FetchQueryBuilder obj
+        """
+        self.add(self._get_fetch_item(b'MODSEQ'))
+        return self
+
+    def changed_since(self, modseq: int) -> 'FetchQueryBuilder':
+        """Fetch only messages changed after the mod-sequence
+        (needs CONDSTORE). MODSEQ is fetched too.
+
+        :return: FetchQueryBuilder obj
+        """
+        self.__changed_since = int(modseq)
+        return self.fetch_modseq()
 
     def fetch_header(self) -> 'FetchQueryBuilder':
         """Alias to fetch_rfc822_header
