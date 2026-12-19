@@ -106,6 +106,12 @@ class AddressList(ImapEntity):
     def __iter__(self) -> Iterator[Address]:
         yield from self._addresses
 
+    def __getitem__(self, index) -> Address:
+        return self._addresses[index]
+
+    def __len__(self) -> int:
+        return len(self._addresses)
+
     def dump(self) -> List[Address]:
         """Serialize class attributes
 

@@ -21,7 +21,9 @@ IMAP_DEFAULTS = {
 IMAP4_COMMANDS = {'CAPABILITY', 'LOGOUT', 'LOGIN', 'DELETE', 'RENAME', 'CREATE',
                   'EXAMINE', 'SELECT', 'NOOP', 'SUBSCRIBE', 'UNSUBSCRIBE',
                   'LIST', 'LSUB', 'APPEND', 'CHECK', 'CLOSE', 'EXPUNGE',
-                  'SEARCH', 'FETCH', 'PARTIAL', 'STORE', 'COPY', 'UID'}
+                  'SEARCH', 'FETCH', 'PARTIAL', 'STORE', 'COPY', 'UID',
+                  # pseudo command, see commands.wrapper.ImapLibWrapper
+                  'IMAP4'}
 
 IMAP4REV1_CAPABILITY_KEYS = {'IMAP4rev1', 'IMAP4REV1'}
 

@@ -36,7 +36,8 @@ from .entity.folder import ImapFolder
 from .entity.server import Namespaces, ImapNamespace
 from .entity.email_message import EmailMessage
 
-from .exceptions.base import ImapObjectNotFound, ImapIllegalStateException, \
+from .exceptions.base import ImapClientError, ImapObjectNotFound, \
+    ImapIllegalStateException, \
     ImapUnsupportedCommand, ImapInvalidArgument
 from .imap4 import IMAP4SSL, IMAP4, IMAP4Stream
 from ..user import UserCredentials
@@ -74,8 +75,8 @@ class ImapClient(object):
         self._update_capabilities(
             ImapLoginCommand(self.__auth_data).run(self.__imap_obj)
         )
-        self._update_server_info(self.__imap_obj)
         self._update_capabilities(self.__imap_obj.capabilities)
+        self._update_server_info(self.__imap_obj)
 
     def __enter__(self):
         if not self.__lock.locked():
@@ -101,11 +102,15 @@ class ImapClient(object):
         return False
 
     def __getattr__(self, item) -> IMAP4:
+        # private names must never be proxied: looking up self.__imap_obj
+        # before it is set would end in infinite recursion
+        if item.startswith('_'):
+            raise AttributeError(item)
         if getattr(self.__imap_obj, item):
             def wrapper(*args, **kwargs):
                 return self.imaplib(item, *args, **kwargs)
             return wrapper
-        return super().__getattr__(item)
+        raise AttributeError(item)
 
     def __repr__(self):
         return """Imap connection host: {host} port: {port} secure: {secure}.
@@ -202,7 +207,14 @@ class ImapClient(object):
         :param imap_obj: object
         :return:
         """
-        self.__server_info = ImapIDCommand().run(imap_obj)
+        if not self.supports(ImapIDCommand._COMMAND):
+            # ID is an extension (RFC 2971), not every server has it
+            return
+        try:
+            self.__server_info = ImapIDCommand().run(imap_obj)
+        except ImapClientError as exp:
+            warnings.warn('Could not get server info: {}'.format(exp),
+                          RuntimeWarning)
 
     @property
     def server_info(self):
@@ -269,7 +281,7 @@ class ImapClient(object):
         :return: IMAP4
         """
         if not self.host:
-            raise ImapInvalidArgument('Imap host must not be empty')
+            raise ImapInvalidArgument('host', self.host)
         if self.host.startswith('stream://'):
             return IMAP4Stream(self.host)
         if self.secure:

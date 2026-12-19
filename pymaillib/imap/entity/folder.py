@@ -7,6 +7,7 @@
     :copyright: (c) 2017 WTFPL.
     :license: WTFPL, see LICENSE for more details.
 """
+import re
 import uuid
 
 from ..parsers import ResponseTokenizer
@@ -14,6 +15,18 @@ from ..constants import IMAP4_FOLDER_SPECIAL_CHARS
 from ..utf7 import imap4_utf7_decode, imap4_utf7_encode
 from ..exceptions import ImapRuntimeError
 from . import ImapEntity
+
+
+def _unescape(value):
+    """Removes backslashes from quoted string ``\\"`` -> ``"``"""
+    if isinstance(value, bytes) and b'\\' in value:
+        return re.sub(rb'\\(.)', rb'\1', value, flags=re.S)
+    return value
+
+
+def _escape(value: bytes) -> bytes:
+    """Escapes backslash and double quote inside of a quoted string"""
+    return value.replace(b'\\', b'\\\\').replace(b'"', b'\\"')
 
 
 class ImapFolder(ImapEntity):
@@ -193,9 +206,13 @@ class ImapFolder(ImapEntity):
         for attr in raw_attributes:
             attr_name, _, value = attr.partition(b'=')
             attributes[attr_name] = value
+            if attr_name.startswith(b'\\X-'):
+                # Scalix extension attributes \\X-DirectRef=.... are looked
+                # up without the leading backslash
+                attributes[attr_name[1:]] = value
 
-        return ImapFolder(imap4_utf7_decode(name), imap4_utf7_decode(path),
-                          attributes)
+        return ImapFolder(imap4_utf7_decode(_unescape(name)),
+                          imap4_utf7_decode(_unescape(path)), attributes)
 
     @staticmethod
     def escape_name(name) -> str:
@@ -206,7 +223,7 @@ class ImapFolder(ImapEntity):
         """
         name = imap4_utf7_encode(name)
         if IMAP4_FOLDER_SPECIAL_CHARS.findall(name):
-            return b'"' + name.replace(b'"', b'\"') + b'"'
+            return b'"' + _escape(name) + b'"'
         return name
 
     @staticmethod
@@ -216,6 +233,8 @@ class ImapFolder(ImapEntity):
         :param name: bytes or str
         :param parent: ImapFolder
         """
+        if isinstance(name, (bytes, bytearray)):
+            name = bytes(name).decode('utf-8')
         root = ''
         if parent:
             root = ''.join([parent.name + parent.delimiter])

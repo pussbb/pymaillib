@@ -119,7 +119,11 @@ class ImapBaseCommand(object):
         """
         if not data or data == 'NIL':
             return {}
-        return list_to_dict(list(ResponseTokenizer(data, [])))
+        items = list(ResponseTokenizer(data, []))
+        if len(items) == 1 and isinstance(items[0], list):
+            # response is wrapped into parentheses: ("name" "value" ...)
+            items = items[0]
+        return list_to_dict(items)
 
     def __repr__(self):
         return '{} {}'.format(self.name, self.__class__)

@@ -13,7 +13,7 @@ from . import ImapBaseCommand
 from ..exceptions import ImapAuthorizationException, ImapClientError,\
     ImapReferralsException
 
-_MATCH_URL_RE = re.compile(rb'\[REFERRAL\s(?P<url>.*)\]\s(?P<message>.*)')
+_MATCH_URL_RE = re.compile(r'\[REFERRAL\s(?P<url>.*)\]\s(?P<message>.*)')
 
 
 class ImapLoginCommand(ImapBaseCommand):
@@ -72,6 +72,10 @@ class ImapLoginCommand(ImapBaseCommand):
         :return:
         """
 
+        if isinstance(data, (bytes, bytearray)):
+            data = bytes(data).decode('utf-8', 'replace')
+        elif not isinstance(data, str):
+            data = str(data)
         match = _MATCH_URL_RE.match(data)
         if match:
             raise ImapReferralsException(match.group('url'),

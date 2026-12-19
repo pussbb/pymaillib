@@ -33,7 +33,12 @@ def _uudecode(data: bytes) -> bytes:
             continue
         if line.strip() == b'end':
             return b''.join(out)
-        out.append(binascii.a2b_uu(line))
+        try:
+            out.append(binascii.a2b_uu(line))
+        except binascii.Error:
+            # workaround for broken uuencoders (the same as in uu module)
+            nbytes = (((line[0] - 32) & 63) * 4 + 5) // 3
+            out.append(binascii.a2b_uu(line[:nbytes]))
     raise binascii.Error('Truncated input file')
 
 
@@ -157,7 +162,7 @@ class ImapFetchedItem(dict, ImapEntity):
     def __init__(self, seq=None, **kwargs):
         if not seq:
             super().__init__(**kwargs)
-        for key, value in seq:
+        for key, value in seq or ():
             self[key] = value
 
     def __setitem__(self, key, value):
@@ -170,7 +175,7 @@ class ImapFetchedItem(dict, ImapEntity):
                 if 'BODYSTRUCTURE' in value:
                     super().__setitem__('BODYSTRUCTURE',
                                         value.pop('BODYSTRUCTURE'))
-                if 'HEADER' == value:
+                if 'HEADER' == item:
                     self.__proccess_header(value.pop('HEADER'))
                 if 'HEADER.FIELDS' in item:
                     self.__proccess_header(value.pop(item))
@@ -288,7 +293,7 @@ class ImapFetchedItem(dict, ImapEntity):
             yield key, value
 
     def __repr__(self):
-        return "{}".format(self.dump())
+        return "{}".format(dict(self.dump()))
 
 
 from ..utils import parse_email_headers, parse_email

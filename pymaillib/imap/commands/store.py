@@ -50,5 +50,5 @@ class ImapStoreCommand(ImapBaseCommand):
 
         typ, data = getattr(imap_obj, func)(*args)
         self.check_response(typ, data)
-        for line in data:
+        for line in filter(None, data):
             yield dict(tokenize_atom_response(line, []))

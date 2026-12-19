@@ -1,27 +1,49 @@
 # -*- coding: utf-8 -*-
 """
-    Imap4
-    ~~~~~~~~~~~~~~~~
+    Imap4 response tokenizer (pure python)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+    Slower fallback for ``pyimapparser`` (cython). Both implementations have
+    the same semantics, tests/test_parsers_parity.py compares them:
+
+    * ``NIL`` (any case) and empty atoms become ``None``
+    * unquoted digits become ``int``
+    * quoted strings are returned as raw ``bytes`` (``"NIL"`` and ``"12"`` are
+      strings, not ``None`` / ``int``). Backslash escapes are kept verbatim.
+    * ``(..)`` becomes a (nested) ``list``
+    * ``{N}`` is replaced with the next value of ``literals``
+    * ``[...]`` inside an atom may contain spaces and parentheses
+      (``BODY[HEADER.FIELDS (DATE FROM)]``)
 
     :copyright: (c) 2017 WTFPL.
     :license: WTFPL, see LICENSE for more details.
 """
 
-from __future__ import generator_stop
+from typing import AnyStr, Optional
 
-from typing import AnyStr
-
-from .utils import byte2int
 from .exceptions import ImapResponseParserError
+
+_SPACE = 32
+_QUOTES = (34, 39)  # " '
+_LIST_START = 40  # (
+_LIST_END = 41  # )
+_BACKSLASH = 92
+_SQ_START = 91  # [
+_SQ_END = 93  # ]
+_LITERAL_START = 123  # {
+_LITERAL_END = 125  # }
+MAX_DEPTH = 250  # keep in sync with pyimapparser.pyx
+
+_LIST_END_MARK = object()
 
 
 def parse_value(val: bytes):
-    """Parse value from IMAP response
+    """Parse unquoted value from IMAP response
 
     :param val:
     :return:
     """
-    if val in (b'NIL', b'nil') or not val:
+    if not val or val.lower() == b'nil':
         return None
     if val.isdigit():
         return int(val)
@@ -29,38 +51,48 @@ def parse_value(val: bytes):
 
 
 def literal_size(line: bytes) -> int:
-    """Get length of transferred value
+    """Get length of transferred value ``{123}``, ``{123+}``
 
     :param line:
     :return: int
     """
     try:
-        return int(line.strip(b'{}'))
-    except ValueError as _:
-        return int(line[line.rfind(b'{')+1:-1])
+        return int(line.strip(b'{}+'))
+    except ValueError:
+        raise ImapResponseParserError(
+            'Invalid literal size {!r}'.format(line)
+        ) from None
 
 
-def get_part(line: bytes, default=None) -> bytes:
+def _between(line: bytes, opening: bytes, closing: bytes):
+    start = line.find(opening)
+    if start < 0:
+        return None
+    start += 1
+    end = line.find(closing, start)
+    if end < 0:
+        end = len(line)
+    return line[start:end]
+
+
+def get_part(line: bytes, default=None) -> Optional[bytes]:
     """Get returned part name
 
     :param line:
     :param default:
     :return:
     """
-    if b'[' not in line:
-        return default
-    return line[line.find(b'[')+1:line.find(b']')]
+    part = _between(line, b'[', b']')
+    return default if part is None else part
 
 
-def get_transferred(line: bytes) -> AnyStr:
+def get_transferred(line: bytes) -> Optional[AnyStr]:
     """Get number of transferred data inside <>
 
     :param line:
     :return: bytes
     """
-    if b'<' not in line:
-        return None
-    return line[line.find(b'<')+1:line.find(b'>')]
+    return _between(line, b'<', b'>')
 
 
 def check_literal(value: bytes, size: int):
@@ -68,7 +100,7 @@ def check_literal(value: bytes, size: int):
     server in literal size({0})
 
     Raises:
-        ImapRuntimeError if real data length does not match with length
+        ImapResponseParserError if real data length does not match with length
         reported by the server
 
     :param value: bytes
@@ -87,139 +119,130 @@ class ResponseTokenizer(object):
 
     """
 
-    __escaping_char = byte2int(b'\\')
-    __quotes = {byte2int(b'\''), byte2int(b'"')}
-    __list_start = byte2int(b'(')
-    __list_end = byte2int(b')')
-    __space = byte2int(b' ')
-    __square_bracket_start = byte2int(b'[')
-    __square_bracket_end = byte2int(b']')
-
-    __slots__ = ('__line', '__literals', '__len',
-                 '__pos', '__cur_char', 'is_literal')
+    __slots__ = ('_line', '_literals', '_len', '_pos', '_depth')
 
     def __init__(self, line, literals):
         self.parse_line(line, literals)
 
     def parse_line(self, line, literals):
-        self.__line = line
-        self.__literals = literals
-        self.__len = len(line)
-        self.__pos = 0
-        self.__cur_char = b''
-
-    def __get_literal(self, literal_str):
-        return check_literal(self.__literals.pop(0), literal_size(literal_str))
+        self._line = bytes(line)
+        self._literals = literals
+        self._len = len(self._line)
+        self._pos = 0
+        self._depth = 0
 
     def __iter__(self):
         return self
 
     def __next__(self):
-
-        if self.__pos >= self.__len:
-            assert not self.__literals, 'Data left in literals' \
-                                        ' {}'.format(self.__repr__())
-
-            raise StopIteration
-
-        self.__cur_char = self.__line[self.__pos]
-
-        if self.__cur_char == self.__space:
-            self.__pos += 1
-            return self.__next__()
-
-        if self.__cur_char in self.__quotes:
-            self.__pos += 1
-            return parse_value(self._read_until([self.__cur_char]))
-        elif self.__cur_char == self.__list_start:
-            self.__pos += 1
-            return [i for i in self.__parse_list()]
-
-        return parse_value(self.__read_util_space())
-
-    def __parse_list(self):
-        """Collects all next tokens into list
-
-        :return: generator
-        """
-        if self.__line[self.__pos:self.__pos+1] == b')':
-            self.__pos += 1
-            return
-        for item in self:
-            yield item
-            if self.__cur_char == self.__list_end:
-                self.__cur_char = b''
-                break
-            if self.__line[self.__pos:self.__pos+1] == b')':
-                self.__pos += 1
-                break
-        else:
-            raise ImapResponseParserError(
-                'Could find closing ) in line '.format(self.__line)
-            )
-
-    def __read_util_space(self) -> bytes:
-        """Reads until next whitespace occurs
-
-        :return: bytes
-        """
-        return self._read_until(
-            (self.__list_end, self.__space),
-            self.__square_bracket_start,
-            self.__square_bracket_end
-        )
-
-    def _read_until(self, looking_for, special_start=False,
-                    special_end=False) -> bytes:
-        """Reads until first specified char occurs
-
-        :param looking_for: iterable
-        :return: bytes
-        """
-        line = enumerate(self.__line[self.__pos:])
-        special_count = 0
-        for index, self.__cur_char in line:
-            if self.__cur_char == self.__escaping_char:
-                line.__next__()
+        while True:
+            value = self._read_value()
+            if value is _LIST_END_MARK:
+                # stray ')' on the top level is ignored
                 continue
-            if self.__cur_char == special_start:
-                special_count += 1
-            if self.__cur_char == special_end:
-                special_count -= 1
-            if self.__cur_char not in looking_for or special_count > 0:
-                continue
-            return self.__get_value(self.__pos, self.__pos + index)
-        else:
-            if self.__space in looking_for:
-                return self.__get_value(self.__pos, self.__len)
-
-            raise ImapResponseParserError(
-                'Could not find {} in line {}'.format(
-                    list(map(chr, looking_for)),
-                    self.__line
-                )
-            )
-
-    def __get_value(self, start, end):
-        value = self.__line[start:end]
-        self.__pos = end + 1
-        if value[-1:] == b'}':
-            return self.__get_literal(value)
-        return value
+            return value
 
     def __repr__(self):
-        return 'Line {}. Literal values {}'.format(self.__line,
-                                                   self.__literals)
+        return 'Line {!r}. Literal values {!r}'.format(self._line,
+                                                      self._literals)
 
+    def _read_value(self):
+        line, size, pos = self._line, self._len, self._pos
+        while pos < size and line[pos] == _SPACE:
+            pos += 1
+        if pos >= size:
+            self._pos = pos
+            raise StopIteration
 
-__ATOM_SPECIALS = {byte2int(b'['), byte2int(b'<')}
+        current = line[pos]
+        if current == _LIST_END:
+            self._pos = pos + 1
+            return _LIST_END_MARK
+        if current == _LIST_START:
+            self._pos = pos + 1
+            return self._read_list()
+        if current in _QUOTES:
+            self._pos = pos + 1
+            return self._read_quoted(current)
+        self._pos = pos
+        return self._read_atom()
+
+    def _read_list(self) -> list:
+        if self._depth >= MAX_DEPTH:
+            raise ImapResponseParserError(
+                'Lists are nested too deep in {!r}'.format(self._line))
+        self._depth += 1
+        result = []
+        while True:
+            try:
+                item = self._read_value()
+            except StopIteration:
+                raise ImapResponseParserError(
+                    'Could not find closing ) in line {!r}'.format(self._line)
+                ) from None
+            if item is _LIST_END_MARK:
+                break
+            result.append(item)
+        self._depth -= 1
+        return result
+
+    def _read_quoted(self, quote: int) -> bytes:
+        line, size = self._line, self._len
+        start = pos = self._pos
+        while pos < size:
+            char = line[pos]
+            if char == _BACKSLASH:
+                pos += 2
+                continue
+            if char == quote:
+                self._pos = pos + 1
+                return line[start:pos]
+            pos += 1
+        raise ImapResponseParserError(
+            'Could not find {!r} in line {!r}'.format(chr(quote), self._line)
+        )
+
+    def _read_atom(self):
+        line, size = self._line, self._len
+        start = pos = self._pos
+        brackets = 0
+        while pos < size:
+            char = line[pos]
+            if char == _BACKSLASH:
+                pos += 2
+                continue
+            if char == _SQ_START:
+                brackets += 1
+            elif char == _SQ_END:
+                if brackets > 0:
+                    brackets -= 1
+            elif brackets == 0 and (char == _SPACE or char == _LIST_END):
+                break
+            pos += 1
+        pos = min(pos, size)
+        self._pos = pos
+        value = line[start:pos]
+        if (len(value) > 2 and value[0] == _LITERAL_START and
+                value[-1] == _LITERAL_END):
+            return self._get_literal(value)
+        return parse_value(value)
+
+    def _get_literal(self, literal_str: bytes):
+        size = literal_size(literal_str)
+        if not self._literals:
+            raise ImapResponseParserError(
+                'Literal list is empty. Line {!r}'.format(self._line))
+        return check_literal(self._literals.pop(0), size)
 
 
 def parse_atom_name(name: bytes):
+    """Splits ``BODY[HEADER]<0>`` into ``BODY`` and
+    ``{'part': b'HEADER', 'transferred': b'0'}``. Names without part or
+    transferred markers get an empty dict.
+    """
     for index, char in enumerate(name):
-        if char not in __ATOM_SPECIALS:
-            continue
-        truncated, rest = name[:index], name[index:]
-        return truncated, {'part': get_part(rest),
-                           'transferred': get_transferred(rest)}
+        if char == _SQ_START or char == 60:  # [ <
+            rest = name[index:]
+            return name[:index], {'part': get_part(rest),
+                                  'transferred': get_transferred(rest)}
     return name, {}

@@ -63,7 +63,7 @@ class AppendMessageCommand(ImapBaseCommand):
                 raise RecursionError('Could not append message because folder '
                                      'does not exists and we could not create '
                                      'it')
-            ImapCreateFolderCommand(self.__folder).run(imap_obj)
+            ImapCreateFolderCommand(self.__folder, None).run(imap_obj)
             self.run(imap_obj, 1)
         else:
             if b'APPENDUID' in data[0]:

@@ -17,8 +17,8 @@ from .user import UserCredentials
 from .imap.client import ImapClient
 from .imap.exceptions import ImapReferralsException
 
-IMAP_URL_PATTERN = rb'(?P<protocol>.+?)://(?P<username>.+?);' \
-                   rb'(?P<auth>.+?)@(?P<host>.*)'
+IMAP_URL_PATTERN = r'(?P<protocol>.+?)://(?P<username>.+?);' \
+                   r'(?P<auth>.+?)@(?P<host>.*)'
 
 
 class UserMailbox(object):
@@ -84,8 +84,13 @@ class UserMailbox(object):
         try:
             return ImapClient(self.__config['imap'], self.__auth_data)
         except ImapReferralsException as ex:
-            _res = re.search(IMAP_URL_PATTERN, ex.imap_url)
-            self.__config['imap']['host'] = _res.group('host')
+            imap_url = ex.imap_url
+            if isinstance(imap_url, (bytes, bytearray)):
+                imap_url = bytes(imap_url).decode('utf-8', 'replace')
+            _res = re.search(IMAP_URL_PATTERN, imap_url)
+            if not _res:
+                raise
+            self.__config['imap']['host'] = _res.group('host').rstrip('/')
             return self.__create_imap_connection(attempts + 1)
 
     def smtp(self):
@@ -95,7 +100,7 @@ class UserMailbox(object):
         try:
             self.close()
         except Exception as exp:
-            warnings.warn(exp, RuntimeWarning)
+            warnings.warn(str(exp), RuntimeWarning)
 
     def close(self):
         """Clean up. Close all conections et.
@@ -109,7 +114,7 @@ class UserMailbox(object):
 
         :return:
         """
-        if not hasattr(self, '__imap_store'):
+        if not getattr(self, '_UserMailbox__imap_store', None):
             return
         self.__imap_store.close()
         self.__imap_store = None

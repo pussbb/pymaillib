@@ -91,4 +91,4 @@ def modified_utf7(s):
 
 def modified_deutf7(s):
     #  s_utf7 = b'+' + s.replace(b',', b'/') + b'-'
-    return b''.join(b'+', s.replace(b',', b'/'), b'-').decode('utf-7')
+    return b''.join((b'+', bytes(s).replace(b',', b'/'), b'-')).decode('utf-7')

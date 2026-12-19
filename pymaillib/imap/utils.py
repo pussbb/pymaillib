@@ -110,16 +110,18 @@ def decode_parameter_value(value: AnyStr):
         return ''
 
     if isinstance(value, (bytes, bytearray)):
-        value = value.decode()
+        value = bytes(value).decode('utf-8', errors='replace')
     elif not isinstance(value, str):
         value = str(value)
 
     res = []
     for part, enc in _email_decode_header(value):
         if isinstance(part, bytes):
-            if not enc:
-                enc = 'utf-8'
-            res.append(part.decode(enc, errors='replace'))
+            try:
+                res.append(part.decode(enc or 'utf-8', errors='replace'))
+            except LookupError:
+                # unknown charset in encoded word
+                res.append(part.decode('utf-8', errors='replace'))
         else:
             res.append(part)
     return ''.join(res)
@@ -131,7 +133,8 @@ def build_imap_response_line(lines):
     :param lines: iterable
     :return: tuple bytes, list with literal values
     """
-    lines = iter(lines)
+    # imaplib returns [None] if nothing was found
+    lines = iter([line for line in lines if line])
     for line in lines:
         result = []
         literals = []
@@ -190,7 +193,8 @@ def escape_string(data: Any) -> str:
     """
     if is_iterable(data):
         data = ' '.join([str(item) for item in data])
-    return '"{}"'.format(data.replace('"', '\"'))
+    return '"{}"'.format(
+        str(data).replace('\\', '\\\\').replace('"', '\\"'))
 
 
 def get_date(value):

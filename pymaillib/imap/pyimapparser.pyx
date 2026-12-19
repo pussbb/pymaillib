@@ -1,194 +1,289 @@
 # -*- coding: utf-8 -*-
-#cython: language_level=3, boundscheck=False
+# cython: language_level=3, boundscheck=False, wraparound=False, cdivision=True
 """
+    Fast IMAP response tokenizer.
+
+    Works directly on the buffer of the ``bytes`` object (no copies of the
+    whole line, no per-character appends): every token is cut out of the
+    source with a single slice.
+
+    Semantics are identical to the pure python implementation in
+    ``_parsers.py`` (tests/test_parsers_parity.py checks both against each
+    other):
+
+    * ``NIL`` (any case) and empty atoms become ``None``
+    * unquoted digits become ``int``
+    * quoted strings are returned as raw ``bytes`` (``"NIL"`` and ``"12"`` are
+      strings, not ``None`` / ``int``). Backslash escapes are kept verbatim.
+    * ``(..)`` becomes a (nested) ``list``
+    * ``{N}`` is replaced with the next value of ``literals``
+    * ``[...]`` inside an atom may contain spaces and parentheses
+      (``BODY[HEADER.FIELDS (DATE FROM)]``)
 
     :copyright: (c) 2017 WTFPL.
     :license: WTFPL, see LICENSE for more details.
 """
-from __future__ import generator_stop
-
-from libcpp.string cimport string
-from libcpp.vector cimport vector
-from libcpp cimport bool, int
-
-from cython.operator cimport dereference, postincrement, preincrement,\
-                             predecrement
-
+from cpython.bytes cimport PyBytes_FromStringAndSize, PyBytes_AS_STRING, \
+    PyBytes_GET_SIZE
 
 from .exceptions import ImapResponseParserError
 
-cdef extern from "ctype.h":
-    int isblank ( int c )
-    int isalnum ( int c )
-    int atoi (const char * str)
+cdef enum:
+    C_SPACE = 32
+    C_QUOTE = 34       # "
+    C_SINGLE_QUOTE = 39    # '
+    C_LIST_START = 40  # (
+    C_LIST_END = 41    # )
+    C_BACKSLASH = 92   # \
+    C_SQ_START = 91    # [
+    C_SQ_END = 93      # ]
+    C_LT = 60          # <
+    C_GT = 62          # >
+    C_LITERAL_START = 123  # {
+    C_LITERAL_END = 125    # }
+    MAX_DEPTH = 250  # keep in sync with _parsers.py
 
-cdef Py_UCS4 LIST_START = '('
-cdef Py_UCS4 LIST_END = ')'
-cdef Py_UCS4 LITERAL_START = '{'
-cdef Py_UCS4 LITERAL_END = '}'
-cdef Py_UCS4 DOUBLE_QUOTE = '"'
-cdef Py_UCS4 SINGLE_QUOTE = '\''
-cdef Py_UCS4 WHITESPACE = ' '
-cdef Py_UCS4 SQUARE_BRACKETS_START = '['
-cdef Py_UCS4 SQUARE_BRACKETS_END = ']'
-cdef Py_UCS4 ESCAPING_CHAR = '\\'
-cdef Py_UCS4 END_OF_LINE = '\0'
-cdef Py_UCS4 LESS_SIGN_LINE = '<'
-cdef Py_UCS4 ESCAPEDSLASH = '\\'
-cdef Py_UCS4 DOLLAR = '$'
-cdef Py_UCS4 AMPERSAND = '&'
+# sentinel returned by read_value when ``)`` closes the current list
+cdef object LIST_END = object()
+
+
+cdef inline bint _is_digits(const unsigned char* buf, Py_ssize_t start,
+                            Py_ssize_t end):
+    cdef Py_ssize_t i
+    if end <= start:
+        return False
+    for i in range(start, end):
+        if buf[i] < 48 or buf[i] > 57:
+            return False
+    return True
+
+
+cdef inline bint _is_nil(const unsigned char* buf, Py_ssize_t start,
+                         Py_ssize_t end):
+    return (end - start == 3 and
+            (buf[start] | 32) == 110 and      # n
+            (buf[start + 1] | 32) == 105 and  # i
+            (buf[start + 2] | 32) == 108)     # l
+
+
+cdef object _to_int(bytes line, const unsigned char* buf, Py_ssize_t start,
+                    Py_ssize_t end):
+    cdef long long value = 0
+    cdef Py_ssize_t i
+    if end - start > 18:
+        return int(line[start:end])
+    for i in range(start, end):
+        value = value * 10 + (buf[i] - 48)
+    return value
 
 
 cdef class ResponseTokenizer:
-    cdef string line
-    cdef list literals
-    cdef size_t list_count
-    cdef size_t pos
+    """Tokenize an IMAP response line into python objects"""
 
-    def __init__(self, const string & line, list  literals):
-        self.literals = literals
-        self.list_count = 0
-        self.pos = 0
+    cdef bytes line
+    cdef const unsigned char* buf
+    cdef Py_ssize_t size
+    cdef Py_ssize_t pos
+    cdef list literals
+    cdef int depth
+
+    def __init__(self, line, list literals):
+        self.parse_line(line, literals)
+
+    def parse_line(self, line, list literals):
+        if not isinstance(line, bytes):
+            line = bytes(line)
         self.line = line
+        self.buf = <const unsigned char*>PyBytes_AS_STRING(line)
+        self.size = PyBytes_GET_SIZE(line)
+        self.pos = 0
+        self.depth = 0
+        self.literals = literals
 
     def __iter__(self):
         return self
 
     def __next__(self):
-        if not self.has_next():
-            raise StopIteration()
+        cdef object value
+        while True:
+            value = self.read_value()
+            if value is LIST_END:
+                # stray ')' on the top level is ignored
+                continue
+            return value
 
-        self.skipWhiteSpaces()
+    def __repr__(self):
+        return 'Line {!r}. Literal values {!r}'.format(self.line,
+                                                      self.literals)
 
-        if not self.has_next():
-            raise StopIteration()
+    cdef object read_value(self):
+        """Reads next token. Raises StopIteration at the end of the line and
+        returns LIST_END when ``)`` found"""
+        cdef unsigned char current
+        cdef Py_ssize_t size = self.size
+        cdef const unsigned char* buf = self.buf
 
-        cdef char current = self.line.at(postincrement(self.pos))
+        while self.pos < size and buf[self.pos] == C_SPACE:
+            self.pos += 1
+        if self.pos >= size:
+            raise StopIteration
 
-        if current == LIST_START:
-            preincrement(self.list_count)
-            return [item for item in self]
-        elif current == LIST_END or current == END_OF_LINE:
-            predecrement(self.list_count)
-            raise StopIteration()
-        elif current == DOUBLE_QUOTE or current == SINGLE_QUOTE:
-            return self.read_until(current)
-        elif current == LITERAL_START:
-            return self.get_literal_value(self.read_until(LITERAL_END))
-        elif self.is_atom(current):
-            return self.parse_value(<bytes>current + self.read_until(WHITESPACE))
+        current = buf[self.pos]
+        if current == C_LIST_END:
+            self.pos += 1
+            return LIST_END
+        if current == C_LIST_START:
+            self.pos += 1
+            return self.read_list()
+        if current == C_QUOTE or current == C_SINGLE_QUOTE:
+            self.pos += 1
+            return self.read_quoted(current)
+        return self.read_atom()
 
-        raise ImapResponseParserError(<bytes>current)
+    cdef list read_list(self):
+        cdef list result = []
+        cdef object item
+        if self.depth >= MAX_DEPTH:
+            raise ImapResponseParserError(
+                'Lists are nested too deep in {!r}'.format(self.line))
+        self.depth += 1
+        while True:
+            try:
+                item = self.read_value()
+            except StopIteration:
+                raise ImapResponseParserError(
+                    'Could not find closing ) in line {!r}'.format(self.line))
+            if item is LIST_END:
+                break
+            result.append(item)
+        self.depth -= 1
+        return result
 
-    cdef object get_literal_value(self, const string & size):
-        assert self.literals, 'Literal list is empty'
+    cdef bytes read_quoted(self, unsigned char quote):
+        cdef Py_ssize_t start = self.pos
+        cdef Py_ssize_t pos = start
+        cdef Py_ssize_t size = self.size
+        cdef const unsigned char* buf = self.buf
+        cdef unsigned char c
+        while pos < size:
+            c = buf[pos]
+            if c == C_BACKSLASH:
+                pos += 2
+                continue
+            if c == quote:
+                self.pos = pos + 1
+                return PyBytes_FromStringAndSize(<const char*>buf + start,
+                                                 pos - start)
+            pos += 1
+        raise ImapResponseParserError(
+            'Could not find {!r} in line {!r}'.format(chr(quote), self.line))
+
+    cdef object read_atom(self):
+        cdef Py_ssize_t start = self.pos
+        cdef Py_ssize_t pos = start
+        cdef Py_ssize_t size = self.size
+        cdef const unsigned char* buf = self.buf
+        cdef unsigned char c
+        cdef int brackets = 0
+        while pos < size:
+            c = buf[pos]
+            if c == C_BACKSLASH:
+                pos += 2
+                continue
+            if c == C_SQ_START:
+                brackets += 1
+            elif c == C_SQ_END:
+                if brackets > 0:
+                    brackets -= 1
+            elif brackets == 0 and (c == C_SPACE or c == C_LIST_END):
+                break
+            pos += 1
+        if pos > size:
+            pos = size
+        self.pos = pos
+
+        if (buf[start] == C_LITERAL_START and pos - start > 2 and
+                buf[pos - 1] == C_LITERAL_END):
+            return self.get_literal(start + 1, pos - 1)
+        if pos == start or _is_nil(buf, start, pos):
+            return None
+        if _is_digits(buf, start, pos):
+            return _to_int(self.line, buf, start, pos)
+        return PyBytes_FromStringAndSize(<const char*>buf + start, pos - start)
+
+    cdef object get_literal(self, Py_ssize_t start, Py_ssize_t end):
+        cdef const unsigned char* buf = self.buf
+        cdef Py_ssize_t expected
+        if buf[end - 1] == 43:  # {123+}
+            end -= 1
+        if not _is_digits(buf, start, end):
+            raise ImapResponseParserError(
+                'Invalid literal size {!r}'.format(self.line[start - 1:end + 1]))
+        expected = <Py_ssize_t>_to_int(self.line, buf, start, end)
+        if not self.literals:
+            raise ImapResponseParserError(
+                'Literal list is empty. Line {!r}'.format(self.line))
         value = self.literals.pop(0)
-        if len(value) != atoi(size.c_str()):
-            msg = 'Expected {} octets but got {} . ' \
-                  'Value: {}'.format(size, len(value), value)
-            raise ImapResponseParserError(msg)
+        if len(value) != expected:
+            raise ImapResponseParserError(
+                'Expected {} but got {} . Value: {!r}'.format(
+                    expected, len(value), value))
         return value
 
-    cdef object parse_value(self, bytes val):
-        """Parse value from IMAP response
 
-        :param val:
-        :return:
-        """
-        if val.lower() == b'nil' or not val:
-            return None
-        if val.isdigit():
-            return int(val)
-        return val
-
-    cdef bool has_next(self):
-        return self.pos < self.line.size()
-
-    cdef void skipWhiteSpaces(self):
-        while self.has_next():
-            if not isblank(self.line.at(self.pos)):
-                break
-            preincrement(self.pos)
-
-    cdef bool is_atom(self, const char & char_):
-        return isalnum(char_) or char_ == ESCAPEDSLASH or char_ == DOLLAR or char_ == AMPERSAND
-
-    cdef string read_until(self, const char & delim, bool append_delim=False):
-        cdef string res
-        if not self.has_next():
-            return res
-        cdef char char_ = self.line.at(self.pos)
-        cdef char prev
-        while self.has_next() or char_ != END_OF_LINE:
-            if delim == WHITESPACE:
-                if self.list_count > 0 and char_ == LIST_END:
-                    break
-                if char_ == SQUARE_BRACKETS_START:
-                    preincrement(self.pos)
-                    res.push_back(char_)
-                    res.append(self.read_until(SQUARE_BRACKETS_END, True))
-                    break
-            if char_ == delim and prev != ESCAPING_CHAR:
-                if append_delim:
-                    res.push_back(char_)
-                preincrement(self.pos)
-                break
-            res.push_back(char_)
-            prev = char_
-            preincrement(self.pos)
-            if not self.has_next():
-                break
-            char_ = self.line.at(self.pos)
-        return res
+cdef inline Py_ssize_t _find(const unsigned char* buf, Py_ssize_t size,
+                             unsigned char what, Py_ssize_t start):
+    cdef Py_ssize_t i
+    for i in range(start, size):
+        if buf[i] == what:
+            return i
+    return -1
 
 
-#cdef size_t NOT_FOUND = string.npos
+cdef object _between(bytes line, unsigned char opening, unsigned char closing):
+    """Returns bytes between first opening char and first closing char after
+    it, None if there is no opening char"""
+    cdef const unsigned char* buf = <const unsigned char*>PyBytes_AS_STRING(
+        line)
+    cdef Py_ssize_t size = PyBytes_GET_SIZE(line)
+    cdef Py_ssize_t start = _find(buf, size, opening, 0)
+    cdef Py_ssize_t end
+    if start < 0:
+        return None
+    start += 1
+    end = _find(buf, size, closing, start)
+    if end < 0:
+        end = size
+    return line[start:end]
 
-cdef bool is_range_valid(const size_t & pos,const size_t & pos2, const size_t & size):
-    if pos < 0 or pos2 < 0:
-        return False
-    if not pos >=0 and pos <= size:
-        return False
-    return pos2 >=0 and pos2 <= size and pos2 > pos
+
+def get_transferred(bytes line):
+    """Get number of transferred data inside <>"""
+    return _between(line, C_LT, C_GT)
 
 
-cdef tuple _get_transferred(const string & line):
+def get_part(bytes line, default=None):
+    """Get returned part name"""
+    cdef object part = _between(line, C_SQ_START, C_SQ_END)
+    if part is None:
+        return default
+    return part
+
+
+cpdef tuple parse_atom_name(bytes name):
+    """Splits ``BODY[HEADER]<0>`` into ``BODY`` and
+    ``{'part': b'HEADER', 'transferred': b'0'}``. Names without part or
+    transferred markers get an empty dict.
     """
-
-    """
-    cdef size_t pos = line.find_last_of(b'<')
-    cdef size_t part_end = line.find_last_of(b'>')
-    if is_range_valid(pos, part_end, line.size()):
-        return pos, line.substr(pos+1,part_end-pos-1)
-    return pos, None
-
-
-def get_transferred(line: bytes):
-    return _get_transferred(<string>line)[-1]
-
-
-cdef tuple _get_part(const string & line):
-    cdef size_t pos = line.find_first_of(b'[')
-    cdef size_t part_end = line.find_last_of(b']')
-    if is_range_valid(pos, part_end, line.size()):
-        return pos, line.substr(pos + 1, part_end - pos - 1)
-    return pos, None
-
-def get_part(line: bytes, default=None):
-    return _get_part(<string>line)[-1] or default
-
-
-cpdef tuple parse_atom_name(const string & name):
-
-    part_pos, part = _get_part(name)
-    transferred_pos, transferred = _get_transferred(name)
-
-    if 0 > part_pos < name.size() and 0 > transferred_pos < name.size():
-        return name, {}
-
-    tuncate_pos = min(part_pos, transferred_pos)
-    if tuncate_pos <= 0:
-        raise ImapResponseParserError('??????')
-    return name.substr(0, tuncate_pos), {'part': part,
-                                         'transferred': transferred}
-
+    cdef const unsigned char* buf = <const unsigned char*>PyBytes_AS_STRING(
+        name)
+    cdef Py_ssize_t size = PyBytes_GET_SIZE(name)
+    cdef Py_ssize_t i
+    cdef unsigned char c
+    for i in range(size):
+        c = buf[i]
+        if c == C_SQ_START or c == C_LT:
+            rest = name[i:]
+            return name[:i], {'part': get_part(rest),
+                              'transferred': get_transferred(rest)}
+    return name, {}

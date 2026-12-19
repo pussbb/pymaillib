@@ -7,14 +7,18 @@
     :copyright: (c) 2017 WTFPL.
     :license: WTFPL, see LICENSE for more details.
 """
+import os
 import warnings
 
 
 try:
+    if os.environ.get('PYMAILLIB_PURE_PYTHON'):
+        raise ImportError('compiled parser disabled by PYMAILLIB_PURE_PYTHON')
     from .pyimapparser import ResponseTokenizer, parse_atom_name, get_part
 except ImportError as _:
-    warnings.warn('Failed to load c++ parser module. Using slower version'
-                  ' of parser', RuntimeWarning)
+    if not os.environ.get('PYMAILLIB_PURE_PYTHON'):
+        warnings.warn('Failed to load c++ parser module. Using slower version'
+                      ' of parser', RuntimeWarning)
     from ._parsers import ResponseTokenizer, parse_atom_name, get_part
 
 from .entity.fetch_item import FETCH_ITEMS

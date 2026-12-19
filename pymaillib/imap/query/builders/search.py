@@ -169,7 +169,8 @@ class SearchQueryBuilder(BaseQueryBuilder):
         :param value:
         :return: SearchQueryBuilder
         """
-        self.__items.add('NOT {}'.format(escape_string(value)))
+        # search key is not a string and must not be quoted
+        self.__items.add('NOT {}'.format(value))
         return self
 
     def old(self) -> 'SearchQueryBuilder':
@@ -197,9 +198,9 @@ class SearchQueryBuilder(BaseQueryBuilder):
          Messages that match either search key.
         :return: SearchQueryBuilder
         """
-        self.__items.add('OR {}'.format(
-            ' '.join([escape_string(item) for item in args])
-        ))
+        # search keys are not strings and must not be quoted, use
+        # parentheses to group keys: ``or_('(SEEN FLAGGED)', 'DELETED')``
+        self.__items.add('OR {}'.format(' '.join(str(item) for item in args)))
         return self
 
     def recent(self) -> 'SearchQueryBuilder':

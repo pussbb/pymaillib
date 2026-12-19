@@ -21,6 +21,12 @@ def from_id_command(data: dict, host: str, port: int) -> ServerInfo:
     :param port:
     :return:
     """
+    def text(value):
+        return value.decode('utf-8', 'replace') \
+            if isinstance(value, (bytes, bytearray)) else value
+
+    # parsed response contains bytes for keys and values
+    data = {text(key): text(value) for key, value in (data or {}).items()}
     user_info = UserInfo(
         data.get('auth-id'),
         data.get('display-name'),

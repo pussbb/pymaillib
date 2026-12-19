@@ -61,22 +61,30 @@ def build_sequence(data: Any):
     :param data: Any
     :return: string
     """
-    if isinstance(data, (bytearray, bytes)):
-        data = data.decode()
-    if isinstance(data, str):
-        data = data.split(',')
     literals = []
     numeric = []
-    for item in filter(None, data):
-        if str(item).isdigit():
-            numeric.append(int(item))
-            continue
-        if ':' in item:
-            literals.append(item)
-        elif isinstance(item, (tuple, set, list)):
-            return build_sequence(item)
-        else:
-            raise Exception(item)
+
+    def walk(items):
+        for item in items:
+            if isinstance(item, (bytearray, bytes)):
+                item = item.decode()
+            if not item:
+                continue
+            if isinstance(item, (tuple, set, list, frozenset)) or \
+                    (not isinstance(item, (str, int)) and
+                     hasattr(item, '__iter__')):
+                walk(item)
+            elif isinstance(item, str) and ',' in item:
+                walk(item.split(','))
+            elif str(item).isdigit():
+                numeric.append(int(item))
+            elif isinstance(item, str) and (':' in item or item == '*'):
+                literals.append(item)
+            else:
+                raise ImapRuntimeError(
+                    'Invalid message set item {!r}'.format(item))
+
+    walk([data])
     return ','.join(literals + build_numeric_sequence(numeric))
 
 
